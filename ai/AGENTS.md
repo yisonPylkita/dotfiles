@@ -93,8 +93,7 @@ to detect or unsafe to act on. This includes deciding whether a bug is real,
 adversarial verification, security conclusions, irreversible actions,
 resolving conflicting evidence, and final acceptance of a change.
 
-Use model tiers deliberately. Three roles, with the model for each assigned
-per tool below:
+Choose the worker for each assignment according to the tool-specific roles below.
 
 - **Default worker** — narrow, clear, repeatable, or high-volume tasks;
   mechanical edits should have compiler, linter, test, or targeted parent
@@ -107,9 +106,15 @@ per tool below:
 
 ### If you are Codex
 
-- Default worker: GPT-6 Luna at `xhigh` reasoning.
-- Escalation worker: GPT-6 Sol at `high` reasoning.
-- Coordinator: GPT-6 Astra at `high` reasoning.
+- Mechanical work uses the configured default, GPT-6 Luna at `xhigh`. Use it
+  for searches, inventories, test execution, and straightforward edits with
+  a clear pass/fail check.
+- Choose GPT-6.2 Sol at `medium` for ordinary implementation and bug
+  investigation. If a Luna search uncovers a bug that needs diagnosis, hand
+  the findings to Sol.
+- Choose GPT-6.2 Sol at `high` for difficult multi-file tracing or diagnosis
+  that requires a substantial chain of reasoning.
+- Coordinator: GPT-6.2 Astra at `high` reasoning.
 
 ### If you are Claude Code
 
@@ -128,13 +133,13 @@ Use this workflow, scaled to the task:
 
 1. The main agent defines the question, scope, constraints, and acceptance
    criteria.
-2. The default worker gathers evidence and returns concise findings with file/line or source
+2. The selected worker gathers evidence and returns concise findings with file/line or source
    references, relevant results, and uncertainties.
 3. The main agent evaluates the evidence, resolves contradictions, decides
    whether a bug is real, and chooses the recommendation or implementation
    approach. Research and diagnosis requests end with findings unless changes
    are also authorized.
-4. For authorized changes, the default worker implements the bounded change and runs the
+4. For authorized changes, the worker selected for implementation makes the change and runs the
    relevant validation. The main agent handles difficult integration choices.
 5. The main agent reviews the relevant diff and validation evidence, checks
    risky assumptions, and gives the final answer. Spot-check worker results;
