@@ -1,0 +1,7 @@
+{
+  "autoConnect": true,
+  "usageStatistics": false,
+  "performanceCrux": false,
+  "redactNetworkHeaders": true,
+  "idleTimeout": "30m"
+}

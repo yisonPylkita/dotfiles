@@ -46,7 +46,7 @@ class SetupConfigTests(unittest.TestCase):
         return result
 
     def test_first_install_and_rerun_are_idempotent(self):
-        first = self.run_helper()
+        first = self.run_helper("--gui")
         links = {
             self.home / ".zshrc": ROOT / ".zshrc",
             self.home / ".zshenv": ROOT / ".zshenv",
@@ -64,12 +64,16 @@ class SetupConfigTests(unittest.TestCase):
         generated = self.home.resolve() / ".config/ai/AGENTS.md"
         links[self.home / ".claude/CLAUDE.md"] = generated
         links[self.home / ".codex/AGENTS.md"] = generated
+        links[self.home / ".config/opencode/AGENTS.md"] = generated
+        links[self.home / ".config/opencode/commands/web-debug.md"] = (
+            ROOT / "opencode/commands/web-debug.md"
+        )
         for destination, source in links.items():
             self.assertTrue(destination.is_symlink())
             self.assertEqual(os.readlink(destination), str(source))
         self.assertEqual(generated.read_bytes(), (ROOT / "ai/AGENTS.md").read_bytes())
         self.assertNotIn("Backups stored under", first.stdout)
-        self.assertFalse((self.home / ".config/alacritty/alacritty.toml").exists())
+        self.assertTrue((self.home / ".config/alacritty/alacritty.toml").is_symlink())
 
         local_files = [
             self.home / ".zsh_local",
@@ -82,7 +86,7 @@ class SetupConfigTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.read_bytes(), b"")
 
-        pi_files = [
+        seed_files = [
             (self.home / ".pi/agent/settings.json", ROOT / ".pi/agent/settings.json"),
             (self.home / ".pi/agent/trust.json", ROOT / ".pi/agent/trust.json"),
             (self.home / ".pi/agent/npm/package.json", ROOT / ".pi/agent/npm/package.json"),
@@ -94,16 +98,35 @@ class SetupConfigTests(unittest.TestCase):
                 self.home / ".pi/agent/extensions/pi-rtk-optimizer/config.json",
                 ROOT / ".pi/agent/extensions/pi-rtk-optimizer/config.json",
             ),
+            (self.home / ".config/cd4a/config.json", ROOT / ".config/cd4a/config.json"),
         ]
-        for destination, source in pi_files:
+        for destination, source in seed_files:
             self.assertTrue(destination.is_file())
             self.assertFalse(destination.is_symlink())
             self.assertEqual(destination.read_bytes(), source.read_bytes())
             self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
 
-        second = self.run_helper()
+        second = self.run_helper("--gui")
         self.assertNotIn("Backups stored under", second.stdout)
         self.assertEqual(os.readlink(self.home / ".zshrc"), str(ROOT / ".zshrc"))
+
+    def test_default_install_is_minimal(self):
+        result = self.run_helper()
+        self.assertNotIn("Backups stored under", result.stdout)
+        self.assertTrue((self.home / ".zshrc").is_symlink())
+        self.assertTrue((self.home / ".zshenv").is_symlink())
+        self.assertTrue((self.home / ".zprofile").is_symlink())
+        self.assertTrue((self.home / ".zsh_local").is_file())
+        self.assertFalse((self.home / ".vimrc").exists())
+        self.assertFalse((self.home / ".config/nvim").exists())
+        self.assertFalse((self.home / ".config/zellij").exists())
+        self.assertFalse((self.home / ".config/alacritty").exists())
+        self.assertFalse((self.home / ".config/ai").exists())
+        self.assertFalse((self.home / ".claude").exists())
+        self.assertFalse((self.home / ".codex").exists())
+        self.assertFalse((self.home / ".pi").exists())
+        self.assertFalse((self.home / ".config/cd4a").exists())
+        self.assertFalse((self.home / ".config/opencode").exists())
 
     def test_stale_managed_links_are_pruned(self):
         stale = self.home / ".config/removed-shell/config"
@@ -144,11 +167,12 @@ class SetupConfigTests(unittest.TestCase):
         hook.write_text("private hook\n")
 
         result = self.run_helper(
+            "--gui",
             env={
                 "XDG_CONFIG_HOME": str(config_home),
                 "XDG_STATE_HOME": str(state_home),
                 "ZDOTDIR": str(zsh_dir),
-            }
+            },
         )
         self.assertIn("Backups stored under", result.stdout)
         backup_dir = Path(result.stdout.split("Backups stored under ", 1)[1].strip())
@@ -191,7 +215,7 @@ class SetupConfigTests(unittest.TestCase):
         trust = self.home / ".pi/agent/trust.json"
         trust.symlink_to(self.root / "dangling trust")
 
-        self.run_helper()
+        self.run_helper("--gui")
         self.assertEqual(local.read_text(), "keep me\n")
         self.assertEqual(settings.read_text(), '{"mine":true}\n')
         self.assertTrue(trust.is_symlink())
@@ -204,6 +228,7 @@ class SetupConfigTests(unittest.TestCase):
         (config_home / "zellij/config.kdl").mkdir(parents=True)
 
         result = self.run_helper(
+            "--gui",
             env={"XDG_CONFIG_HOME": str(config_home)},
             check=False,
         )
@@ -217,6 +242,7 @@ class SetupConfigTests(unittest.TestCase):
         config_link = self.home / "config-link"
         config_link.symlink_to(ROOT / ".config", target_is_directory=True)
         result = self.run_helper(
+            "--gui",
             env={"XDG_CONFIG_HOME": str(config_link)},
             check=False,
         )
@@ -228,7 +254,7 @@ class SetupConfigTests(unittest.TestCase):
         original = self.home / ".zshrc"
         original.write_bytes(b"unchanged\n")
         os.mkfifo(self.home / ".vimrc")
-        result = self.run_helper(check=False)
+        result = self.run_helper("--gui", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refusing to replace non-file", result.stderr)
         self.assertEqual(original.read_bytes(), b"unchanged\n")
@@ -270,7 +296,7 @@ class SetupConfigTests(unittest.TestCase):
         local.parent.mkdir(parents=True)
         local.write_bytes(b"local rules\n")
 
-        result = self.run_helper()
+        result = self.run_helper("--gui")
         self.assertIn("Backups stored under", result.stdout)
         generated = self.home / ".config/ai/AGENTS.md"
         self.assertEqual(

@@ -52,6 +52,7 @@ get_preferred_editor() {
 }
 
 update_rust() {
+	command -v dotfiles-rust-update >/dev/null 2>&1 || return 0
 	dotfiles-rust-update
 	local update_status=$?
 	command -v rustup-report >/dev/null 2>&1 && env -u RUSTUP_TOOLCHAIN CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" rustup-report
@@ -63,7 +64,7 @@ if [[ -z "${EDITOR:-}" ]]; then
 fi
 
 update_rust_tools() {
-	dotfiles-rust-update tools
+	command -v dotfiles-rust-update >/dev/null 2>&1 && dotfiles-rust-update tools
 }
 
 update_system() {
@@ -81,7 +82,11 @@ alias git='LANG=en_US.UTF-8 git'
 
 alias vi="$EDITOR"
 alias _='sudo '
-alias la='lsd -la'
+if command -v lsd >/dev/null 2>&1; then
+	alias la='lsd -la'
+else
+	alias la='ls -la'
+fi
 alias gss='git status'
 alias gpl='git pull'
 alias gco='git checkout'

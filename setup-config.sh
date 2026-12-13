@@ -4,15 +4,16 @@ set -euo pipefail
 umask 077
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-gui_setup=false
+full_setup=false
 while (( $# > 0 )); do
 	case "$1" in
 		--gui)
-			gui_setup=true
+			full_setup=true
 			shift
 			;;
 		--help|-h)
 			printf 'Usage: setup-config.sh [--gui]\n'
+			printf '  --gui          Include editor, AI, browser, and GUI configuration.\n'
 			exit 0
 			;;
 		*)
@@ -73,24 +74,27 @@ add_empty() {
 add_link "$repo_dir/.zshrc" "$zsh_dir/.zshrc"
 add_link "$repo_dir/.zshenv" "$zsh_dir/.zshenv"
 add_link "$repo_dir/.zprofile" "$zsh_dir/.zprofile"
-add_link "$repo_dir/bin/cargo-binstall-latest" "$home_dir/.local/bin/cargo-binstall-latest"
-add_link "$repo_dir/bin/dotfiles-rust-update" "$home_dir/.local/bin/dotfiles-rust-update"
-add_link "$repo_dir/bin/dotfiles-ai-build" "$home_dir/.local/bin/dotfiles-ai-build"
-add_link "$repo_dir/bin/rustup-report" "$home_dir/.local/bin/rustup-report"
-add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
-add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
-add_link "$repo_dir/nvim/init.vim" "$home_dir/.vimrc"
-if [[ "$gui_setup" == true ]]; then
-	add_link "$repo_dir/.config/alacritty/alacritty.toml" "$config_home/alacritty/alacritty.toml"
-fi
-add_seed "$repo_dir/.pi/agent/settings.json" "$home_dir/.pi/agent/settings.json"
-add_seed "$repo_dir/.pi/agent/trust.json" "$home_dir/.pi/agent/trust.json"
-add_seed "$repo_dir/.pi/agent/npm/package.json" "$home_dir/.pi/agent/npm/package.json"
-add_seed "$repo_dir/.pi/agent/extensions/eko24ive-pi-ask.json" "$home_dir/.pi/agent/extensions/eko24ive-pi-ask.json"
-add_seed "$repo_dir/.pi/agent/extensions/pi-rtk-optimizer/config.json" "$home_dir/.pi/agent/extensions/pi-rtk-optimizer/config.json"
 add_empty "$home_dir/.zsh_local"
 add_empty "$home_dir/.zshenv_local"
 add_empty "$home_dir/.config/dotfiles/setup.local.bash"
+
+if [[ "$full_setup" == true ]]; then
+	add_link "$repo_dir/bin/cargo-binstall-latest" "$home_dir/.local/bin/cargo-binstall-latest"
+	add_link "$repo_dir/bin/dotfiles-rust-update" "$home_dir/.local/bin/dotfiles-rust-update"
+	add_link "$repo_dir/bin/dotfiles-ai-build" "$home_dir/.local/bin/dotfiles-ai-build"
+	add_link "$repo_dir/bin/rustup-report" "$home_dir/.local/bin/rustup-report"
+	add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
+	add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
+	add_link "$repo_dir/nvim/init.vim" "$home_dir/.vimrc"
+	add_link "$repo_dir/.config/alacritty/alacritty.toml" "$config_home/alacritty/alacritty.toml"
+	add_link "$repo_dir/opencode/commands/web-debug.md" "$config_home/opencode/commands/web-debug.md"
+	add_seed "$repo_dir/.pi/agent/settings.json" "$home_dir/.pi/agent/settings.json"
+	add_seed "$repo_dir/.pi/agent/trust.json" "$home_dir/.pi/agent/trust.json"
+	add_seed "$repo_dir/.pi/agent/npm/package.json" "$home_dir/.pi/agent/npm/package.json"
+	add_seed "$repo_dir/.pi/agent/extensions/eko24ive-pi-ask.json" "$home_dir/.pi/agent/extensions/eko24ive-pi-ask.json"
+	add_seed "$repo_dir/.pi/agent/extensions/pi-rtk-optimizer/config.json" "$home_dir/.pi/agent/extensions/pi-rtk-optimizer/config.json"
+	add_seed "$repo_dir/.config/cd4a/config.json" "$config_home/cd4a/config.json"
+fi
 
 canonicalize_target() {
 	local target="$1"
@@ -145,19 +149,23 @@ if [[ -f "$managed_manifest" ]]; then
 	done < "$managed_manifest"
 fi
 
-ai_generated_file="$config_home/ai/AGENTS.md"
-canonicalize_target "$ai_generated_file"
-ai_generated_file="$NORMALIZED_TARGET"
-if [[ ! -f "$repo_dir/ai/AGENTS.md" || ! -x "$repo_dir/bin/dotfiles-ai-build" ]]; then
-	printf 'Error: AI instruction sources are missing from %s\n' "$repo_dir" >&2
-	exit 1
+ai_generated_file=''
+if [[ "$full_setup" == true ]]; then
+	ai_generated_file="$config_home/ai/AGENTS.md"
+	canonicalize_target "$ai_generated_file"
+	ai_generated_file="$NORMALIZED_TARGET"
+	if [[ ! -f "$repo_dir/ai/AGENTS.md" || ! -x "$repo_dir/bin/dotfiles-ai-build" ]]; then
+		printf 'Error: AI instruction sources are missing from %s\n' "$repo_dir" >&2
+		exit 1
+	fi
+	if [[ -d "$ai_generated_file" ]]; then
+		printf 'Error: refusing to replace directory: %s\n' "$ai_generated_file" >&2
+		exit 1
+	fi
+	add_link "$ai_generated_file" "$home_dir/.claude/CLAUDE.md"
+	add_link "$ai_generated_file" "$home_dir/.codex/AGENTS.md"
+	add_link "$ai_generated_file" "$config_home/opencode/AGENTS.md"
 fi
-if [[ -d "$ai_generated_file" ]]; then
-	printf 'Error: refusing to replace directory: %s\n' "$ai_generated_file" >&2
-	exit 1
-fi
-add_link "$ai_generated_file" "$home_dir/.claude/CLAUDE.md"
-add_link "$ai_generated_file" "$home_dir/.codex/AGENTS.md"
 
 canonical_link_targets=()
 canonical_seed_targets=()
@@ -430,10 +438,12 @@ if [[ "$backup_needed" == true ]]; then
 	done
 fi
 
-ensure_directory "${ai_generated_file%/*}"
-ai_temp_file="$(mktemp "${ai_generated_file%/*}/.AGENTS.md.XXXXXX")"
-XDG_CONFIG_HOME="$config_home" DOTFILES_DIR="$repo_dir" \
-	"$repo_dir/bin/dotfiles-ai-build" --output "$ai_temp_file"
+if [[ "$full_setup" == true ]]; then
+	ensure_directory "${ai_generated_file%/*}"
+	ai_temp_file="$(mktemp "${ai_generated_file%/*}/.AGENTS.md.XXXXXX")"
+	XDG_CONFIG_HOME="$config_home" DOTFILES_DIR="$repo_dir" \
+		"$repo_dir/bin/dotfiles-ai-build" --output "$ai_temp_file"
+fi
 
 for ((i = 0; i < ${#link_sources[@]}; i++)); do
 	source="${link_sources[$i]}"
@@ -488,8 +498,10 @@ for ((i = 0; i < ${#empty_targets[@]}; i++)); do
 	chmod 600 "$target"
 done
 
-mv -f "$ai_temp_file" "$ai_generated_file"
-ai_temp_file=''
+if [[ "$full_setup" == true ]]; then
+	mv -f "$ai_temp_file" "$ai_generated_file"
+	ai_temp_file=''
+fi
 
 committed=true
 trap - EXIT HUP INT TERM

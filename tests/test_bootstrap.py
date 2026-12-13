@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASH = "/bin/bash"
+BASE_FORMULAS = ["zsh", "tmux", "jq", "htop"]
 FORMULAS = [
     "zsh",
     "tmux",
@@ -22,6 +23,7 @@ FORMULAS = [
     "direnv",
     "uv",
     "cargo-binstall",
+    "opencode",
 ]
 APT_PACKAGES = [
     "zsh",
@@ -81,8 +83,11 @@ class BootstrapTests(unittest.TestCase):
             ".pi/agent/extensions/pi-rtk-optimizer/config.json",
             "bin/dotfiles-rust-update",
             "bin/dotfiles-ai-build",
+            "bin/dotfiles-opencode-setup",
             "bin/rustup-report",
             "ai/AGENTS.md",
+            ".config/cd4a/config.json",
+            "opencode/commands/web-debug.md",
         ]
         for relative in files:
             source = ROOT / relative
@@ -275,18 +280,60 @@ class BootstrapTests(unittest.TestCase):
             'printf "npm %s\\n" "$*" >> "$CALL_LOG"\n'
             'case "$1" in\n'
             'config) exit 0 ;;\n'
+            'root) printf "%s\\n" "$NPM_GLOBAL_ROOT"; exit 0 ;;\n'
             'list)\n'
             '  global=false\n'
+            '  package=""\n'
             '  for argument do [ "$argument" = "--global" ] && global=true; package=$argument; done\n'
             '  if [ "$global" = true ]; then grep -Fqx "$package" "$NPM_GLOBAL_STATE"; else [ -f package.json ] && [ -f node_modules/.setup-installed ]; fi\n'
             '  ;;\n'
             'install)\n'
             '  global=false\n'
+            '  package=""\n'
             '  for argument do [ "$argument" = "--global" ] && global=true; package=$argument; done\n'
-            '  if [ "$global" = true ]; then printf "%s\\n" "$package" >> "$NPM_GLOBAL_STATE"; else [ -f package.json ] || exit 49; mkdir -p node_modules; touch node_modules/.setup-installed; fi\n'
+            '  if [ "$global" = true ]; then\n'
+            '    printf "%s\\n" "$package" >> "$NPM_GLOBAL_STATE"\n'
+            '    case "$package" in\n'
+            '      chrome-devtools-mcp@*)\n'
+            '        mkdir -p "$NPM_GLOBAL_ROOT/chrome-devtools-mcp/skills" "$HOME/.local/bin"\n'
+            '        for skill in chrome-devtools chrome-devtools-cli a11y-debugging cookie-debugging debug-optimize-lcp inspect-in-devtools memory-leak-debugging troubleshooting; do\n'
+            '          mkdir -p "$NPM_GLOBAL_ROOT/chrome-devtools-mcp/skills/$skill"\n'
+            '          printf -- "---\\nname: %s\\n---\\n" "$skill" > "$NPM_GLOBAL_ROOT/chrome-devtools-mcp/skills/$skill/SKILL.md"\n'
+            '        done\n'
+            '        printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.local/bin/chrome-devtools"\n'
+            '        chmod 755 "$HOME/.local/bin/chrome-devtools"\n'
+            '        ;;\n'
+            '      @opencode/cli)\n'
+            '        mkdir -p "$HOME/.local/bin"\n'
+            '        printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.local/bin/opencode"\n'
+            '        chmod 755 "$HOME/.local/bin/opencode"\n'
+            '        ;;\n'
+            '    esac\n'
+            '  else\n'
+            '    [ -f package.json ] || exit 49; mkdir -p node_modules; touch node_modules/.setup-installed\n'
+            '  fi\n'
             '  ;;\n'
             '*) exit 0 ;;\n'
             'esac',
+        )
+        self._write_shim(
+            shim_dir,
+            "opencode",
+            'printf "opencode %s\\n" "$*" >> "$CALL_LOG"\n'
+            'case "$1" in\n'
+            'mcp)\n'
+            '  case "$2" in\n'
+            '    list) if [ -f "$OPENCODE_MCP_STATE" ]; then printf "chrome-devtools connected\\n"; else printf "No MCP servers configured\\n"; fi ;;\n'
+            '    add) printf "chrome-devtools\\n" > "$OPENCODE_MCP_STATE" ;;\n'
+            '  esac\n'
+            '  ;;\n'
+            'debug)\n'
+            '  if [ "$2" = config ]; then\n'
+            '    if [ -f "$OPENCODE_MCP_STATE" ]; then printf "[{\\"type\\":\\"document\\",\\"info\\":{\\"mcp\\":{\\"servers\\":{\\"chrome-devtools\\":{\\"type\\":\\"local\\"}}}}}]\\n"; else printf "[]\\n"; fi\n'
+            '  fi\n'
+            '  ;;\n'
+            'esac\n'
+            'exit 0',
         )
         self._write_shim(
             shim_dir,
@@ -345,6 +392,8 @@ class BootstrapTests(unittest.TestCase):
             "APT_PACKAGES": str(apt_state),
             "APT_INDEX_FILE": str(apt_index),
             "NPM_GLOBAL_STATE": str(npm_state),
+            "NPM_GLOBAL_ROOT": str(self.home / ".local/lib/node_modules"),
+            "OPENCODE_MCP_STATE": str(self.root / "opencode-mcp-state"),
             "RUSTUP_DEFAULT": str(rustup_default),
             "RUSTUP_INSTALLED": str(self.root / "rustup-installed"),
             "RUSTUP_TOOLCHAIN": "project-toolchain",
@@ -444,7 +493,15 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("ssh ", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("ssh-keygen ", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("chsh ", Path(env["CALL_LOG"]).read_text())
-        self.assertEqual(Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(), ["@earendil-works/pi-coding-agent"])
+        self.assertEqual(
+            Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
+            ["@earendil-works/pi-coding-agent", "chrome-devtools-mcp@latest"],
+        )
+        self.assertTrue((self.home / ".config/opencode/AGENTS.md").is_symlink())
+        self.assertTrue(
+            (self.home / ".config/opencode/skills/chrome-devtools/SKILL.md").is_file()
+        )
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
 
     def test_macos_keeps_configured_zsh_when_another_zsh_is_first_on_path(self):
         env = self._environment("Darwin")
@@ -484,8 +541,9 @@ class BootstrapTests(unittest.TestCase):
     def test_macos_skips_codex_cask_when_codex_is_already_on_path(self):
         env = self._environment("Darwin")
         Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_CASKS"]).write_text("alacritty\n")
         self._write_shim(self.root / "shims", "codex", "exit 0")
-        result = self._run(env)
+        result = self._run(env, "--gui")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("--cask codex", Path(env["CALL_LOG"]).read_text())
 
@@ -513,8 +571,13 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn(" curl", first_install)
         self.assertEqual(
             Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
-            ["@earendil-works/pi-coding-agent", "@openai/codex"],
+            [
+                "@earendil-works/pi-coding-agent",
+                "@openai/codex",
+                "chrome-devtools-mcp@latest",
+            ],
         )
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
 
         self._drift_zshrc()
         second = self._run(env, "--gui")
@@ -522,7 +585,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
         self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 1)
-        self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 2)
+        self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 3)
         self.assertEqual(sum(line.startswith("git clone ") for line in calls), 2)
         self.assertEqual(sum(line.startswith("fzf-install") for line in calls), 1)
         self.assertNotIn("apt-get upgrade", Path(env["CALL_LOG"]).read_text())
@@ -540,20 +603,28 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("All done", result.stdout)
         self.assertIn("brew install", Path(env["CALL_LOG"]).read_text())
 
-    def test_macos_default_setup_installs_cli_and_pi_dependencies(self):
+    def test_macos_default_setup_is_minimal_and_idempotent(self):
         env = self._environment("Darwin")
-        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_FORMULAS"]).write_text("\n".join(BASE_FORMULAS) + "\n")
         result = self._run(env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = Path(env["CALL_LOG"]).read_text()
-        self.assertIn("brew install --cask codex", calls)
-        self.assertNotIn("alacritty", calls)
-        self.assertTrue((self.home / ".pi/agent/npm/node_modules/.setup-installed").is_file())
-        self.assertFalse((self.home / ".pi/agent/node_modules").exists())
-        self.assertEqual(calls.count("npm install --ignore-scripts"), 1)
+        self.assertNotIn("brew install --cask codex", calls)
+        self.assertNotIn("npm install", calls)
+        self.assertNotIn("rustup", calls)
+        self.assertNotIn("opencode", calls)
+        self.assertNotIn("chrome-devtools", calls)
+        self.assertFalse((self.home / ".pi").exists())
+        self.assertFalse((self.home / ".config/ai").exists())
+        self.assertFalse((self.home / ".config/opencode").exists())
+        self.assertFalse((self.home / ".config/cd4a").exists())
+        self.assertTrue((self.home / ".zshrc").is_symlink())
+        self.assertFalse((self.home / ".vimrc").exists())
         second = self._run(env)
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertEqual(Path(env["CALL_LOG"]).read_text().count("npm install --ignore-scripts"), 1)
+        second_calls = Path(env["CALL_LOG"]).read_text()
+        self.assertEqual(second_calls.count("npm install"), 0)
+        self.assertEqual(second_calls.count("brew install "), calls.count("brew install "))
 
     def test_obsolete_config_only_option_is_rejected_and_hidden_from_help(self):
         help_result = subprocess.run(

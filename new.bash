@@ -3,8 +3,10 @@
 # Script for setting up a new Unix environment.
 # Supported: Ubuntu 22.04/24.04/26.04 LTS and macOS.
 #
-# By default this installs CLI/server tooling only. Pass --gui to also install
-# GUI extras (Alacritty and the Nerd Font).
+# By default this installs a minimal terminal environment for a server or a
+# fresh machine. Pass --gui to install the full interactive development
+# environment: editors, language runtimes, AI and browser tooling, the GUI
+# terminal, and the Nerd Font.
 #
 # Developer runtimes come from the operating system:
 #   macOS: Homebrew
@@ -28,7 +30,7 @@ while (( $# > 0 )); do
 			;;
 		--help|-h)
 			printf 'Usage: bash ./new.bash [--gui]\n'
-			printf '  --gui          Include the Alacritty configuration and GUI setup.\n'
+			printf '  --gui          Include the full interactive development environment.\n'
 			exit 0
 			;;
 		*)
@@ -181,30 +183,36 @@ ensure_apt_packages() {
 }
 
 if [[ $SYSTEM_TYPE == U* ]]; then
-	echo "${BLUE}Ensuring system packages (apt)${RESTORE}"
+	echo "${BLUE}Ensuring basic system packages (apt)${RESTORE}"
 	ensure_apt_packages \
-		zsh tmux cmake neovim build-essential pkg-config openssl libssl-dev \
-		jq fzf curl git git-lfs htop ca-certificates unzip fontconfig \
-		python3 python3-venv python3-pip pipx direnv nodejs npm
+		zsh tmux jq htop curl git ca-certificates unzip
 
-	if [[ "$GUI_SETUP" == true ]] && ! apt_package_installed alacritty; then
-		echo "${BLUE}Ensuring GUI terminal (apt)${RESTORE}"
-		refresh_apt_indexes_if_needed
-		if ! sudo apt-get install -y alacritty; then
-			echo "${BLUE}Alacritty is unavailable; skipping.${RESTORE}"
+	if [[ "$GUI_SETUP" == true ]]; then
+		echo "${BLUE}Ensuring development packages (apt)${RESTORE}"
+		ensure_apt_packages \
+			cmake neovim build-essential pkg-config openssl libssl-dev \
+			fzf git-lfs fontconfig python3 python3-venv python3-pip \
+			pipx direnv nodejs npm
+		if ! apt_package_installed alacritty; then
+			echo "${BLUE}Ensuring GUI terminal (apt)${RESTORE}"
+			refresh_apt_indexes_if_needed
+			if ! sudo apt-get install -y alacritty; then
+				echo "${BLUE}Alacritty is unavailable; skipping.${RESTORE}"
+			fi
 		fi
 	fi
 elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	ensure_homebrew
-	echo "${BLUE}Ensuring CLI tools (brew)${RESTORE}"
-	ensure_brew_formulas \
-		zsh tmux neovim jq fzf podman git-lfs htop \
-		python node fnm direnv uv cargo-binstall
-	if ! command -v codex >/dev/null 2>&1; then
-		ensure_brew_cask codex
-	fi
-
+	echo "${BLUE}Ensuring basic CLI tools (brew)${RESTORE}"
+	ensure_brew_formulas zsh tmux jq htop
 	if [[ "$GUI_SETUP" == true ]]; then
+		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
+		ensure_brew_formulas \
+			neovim fzf podman git-lfs python node fnm direnv uv \
+			cargo-binstall opencode
+		if ! command -v codex >/dev/null 2>&1; then
+			ensure_brew_cask codex
+		fi
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		if ! brew_cask_installed alacritty && [[ ! -d "/Applications/Alacritty.app" ]]; then
 			if ! "$BREW_BIN" install --cask alacritty; then
@@ -240,69 +248,74 @@ if command -v git-lfs >/dev/null 2>&1; then
 	git lfs install
 fi
 
-echo "${BLUE}Configuring Node.js and fnm${RESTORE}"
-export PATH="$HOME/.local/bin:$PATH"
-if [[ $SYSTEM_TYPE == U* ]]; then
+if [[ "$GUI_SETUP" == true ]]; then
+	echo "${BLUE}Configuring Node.js and fnm${RESTORE}"
+	export PATH="$HOME/.local/bin:$PATH"
+	if [[ $SYSTEM_TYPE == U* ]]; then
+		if ! command -v fnm >/dev/null 2>&1; then
+			# Prebuilt binary; --skip-shell because this repo owns shell config.
+			curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
+		fi
+		export PATH="$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"
+	fi
+
 	if ! command -v fnm >/dev/null 2>&1; then
-		# Prebuilt binary; --skip-shell because this repo owns shell config.
-		curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
+		echo "fnm is not installed" >&2
+		exit 1
 	fi
-	export PATH="$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"
-fi
 
-if ! command -v fnm >/dev/null 2>&1; then
-	echo "fnm is not installed" >&2
-	exit 1
-fi
-
-eval "$(fnm env --shell bash)"
-if ! command -v node >/dev/null 2>&1 || ! node -e '
-	const major = Number(process.versions.node.split(".")[0]);
-	process.exit(major >= 24 ? 0 : 1);
-'; then
-	echo "${BLUE}System Node is too old; installing Node 24 LTS with fnm${RESTORE}"
-	fnm install 24
-	fnm default 24
-	fnm use 24
-fi
-
-echo "${BLUE}Installing npm tools${RESTORE}"
-npm config set prefix "$HOME/.local"
-ensure_npm_global() {
-	if ! npm list --global --depth=0 "$1" >/dev/null 2>&1; then
-		npm install --global "$1"
+	eval "$(fnm env --shell bash)"
+	if ! command -v node >/dev/null 2>&1 || ! node -e '
+		const major = Number(process.versions.node.split(".")[0]);
+		process.exit(major >= 24 ? 0 : 1);
+	'; then
+		echo "${BLUE}System Node is too old; installing Node 24 LTS with fnm${RESTORE}"
+		fnm install 24
+		fnm default 24
+		fnm use 24
 	fi
-}
-ensure_npm_global @earendil-works/pi-coding-agent
-if [[ $SYSTEM_TYPE == U* ]]; then
-	ensure_npm_global @openai/codex
-fi
 
-if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
-	echo "${BLUE}Installing uv through pipx${RESTORE}"
-	pipx install uv
-fi
+	echo "${BLUE}Installing npm tools${RESTORE}"
+	npm config set prefix "$HOME/.local"
+	ensure_npm_global() {
+		if ! npm list --global --depth=0 "$1" >/dev/null 2>&1; then
+			npm install --global "$1"
+		fi
+	}
+	ensure_npm_global @earendil-works/pi-coding-agent
+	if [[ $SYSTEM_TYPE == U* ]]; then
+		ensure_npm_global @openai/codex
+	fi
+	if [[ $SYSTEM_TYPE == U* ]] && ! command -v opencode >/dev/null 2>&1; then
+		ensure_npm_global @opencode/cli
+	fi
 
-echo "${BLUE}Installing Rust toolchain${RESTORE}"
-if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
-	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-fi
-# shellcheck source=/dev/null
-if [[ -r "$HOME/.cargo/env" ]]; then
-	source "$HOME/.cargo/env"
-fi
+	if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
+		echo "${BLUE}Installing uv through pipx${RESTORE}"
+		pipx install uv
+	fi
 
-if ! "$HOME/.cargo/bin/rustup" toolchain list 2>/dev/null | grep -q ' (default)$'; then
-	"$HOME/.cargo/bin/rustup" toolchain install stable
+	echo "${BLUE}Installing Rust toolchain${RESTORE}"
+	if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
+		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+	fi
+	# shellcheck source=/dev/null
+	if [[ -r "$HOME/.cargo/env" ]]; then
+		source "$HOME/.cargo/env"
+	fi
+
+	if ! "$HOME/.cargo/bin/rustup" toolchain list 2>/dev/null | grep -q ' (default)$'; then
+		"$HOME/.cargo/bin/rustup" toolchain install stable
+		"$HOME/.cargo/bin/rustup" default stable
+	fi
+	# Stable is the default; other installed toolchains are kept and reported.
 	"$HOME/.cargo/bin/rustup" default stable
-fi
-# Stable is the default; other installed toolchains are kept and reported.
-"$HOME/.cargo/bin/rustup" default stable
 
-if [[ $SYSTEM_TYPE == U* ]] && ! command -v cargo-binstall >/dev/null 2>&1; then
-	echo "${BLUE}Installing cargo-binstall (prebuilt)${RESTORE}"
-	curl -L --proto '=https' --tlsv1.2 -sSf \
-		https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+	if [[ $SYSTEM_TYPE == U* ]] && ! command -v cargo-binstall >/dev/null 2>&1; then
+		echo "${BLUE}Installing cargo-binstall (prebuilt)${RESTORE}"
+		curl -L --proto '=https' --tlsv1.2 -sSf \
+			https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+	fi
 fi
 
 echo "${BLUE}Setting up dotfiles${RESTORE}"
@@ -345,31 +358,36 @@ if [[ "$GUI_SETUP" == true ]]; then
 else
 	bash "$DOTFILES_DIR/setup-config.sh"
 fi
-echo "${BLUE}Installing Rust CLI tools (prebuilt only)${RESTORE}"
-ensure_rust_cli() {
-	local crate="$1"
-	local binary="$2"
-	if ! command -v "$binary" >/dev/null 2>&1; then
-		"$HOME/.local/bin/cargo-binstall-latest" "$crate"
+
+if [[ "$GUI_SETUP" == true ]]; then
+	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
+	bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup"
+	echo "${BLUE}Installing Rust CLI tools (prebuilt only)${RESTORE}"
+	ensure_rust_cli() {
+		local crate="$1"
+		local binary="$2"
+		if ! command -v "$binary" >/dev/null 2>&1; then
+			"$HOME/.local/bin/cargo-binstall-latest" "$crate"
+		fi
+	}
+	while IFS=' ' read -r crate binary; do
+		[[ -n "$crate" ]] || continue
+		ensure_rust_cli "$crate" "$binary"
+	done < <("$HOME/.local/bin/dotfiles-rust-update" --list)
+
+	if [[ -x "$HOME/.local/bin/rustup-report" ]]; then
+		echo "${BLUE}Rust toolchain disk usage${RESTORE}"
+		"$HOME/.local/bin/rustup-report"
 	fi
-}
-while IFS=' ' read -r crate binary; do
-	[[ -n "$crate" ]] || continue
-	ensure_rust_cli "$crate" "$binary"
-done < <("$HOME/.local/bin/dotfiles-rust-update" --list)
 
-if [[ -x "$HOME/.local/bin/rustup-report" ]]; then
-	echo "${BLUE}Rust toolchain disk usage${RESTORE}"
-	"$HOME/.local/bin/rustup-report"
-fi
+	# DeepSeek worker delegation is configured separately in ~/.codex (ds-worker);
+	# this bootstrap does not install a separate DeepSeek Codex home.
 
-# DeepSeek worker delegation is configured separately in ~/.codex (ds-worker);
-# this bootstrap does not install a separate DeepSeek Codex home.
-
-# Install pi extension dependencies silently (npm resolves through the
-# system Node, or fnm when the system Node was too old)
-if ! (cd "$HOME/.pi/agent/npm" && npm list --depth=0 >/dev/null 2>&1); then
-	(cd "$HOME/.pi/agent/npm" && npm install --ignore-scripts >/dev/null)
+	# Install pi extension dependencies silently (npm resolves through the
+	# system Node, or fnm when the system Node was too old)
+	if ! (cd "$HOME/.pi/agent/npm" && npm list --depth=0 >/dev/null 2>&1); then
+		(cd "$HOME/.pi/agent/npm" && npm install --ignore-scripts >/dev/null)
+	fi
 fi
 
 if [[ "$GUI_SETUP" == true ]]; then
@@ -379,7 +397,7 @@ if [[ "$GUI_SETUP" == true ]]; then
 	fi
 fi
 
-if [[ $SYSTEM_TYPE == U* ]]; then
+if [[ "$GUI_SETUP" == true ]] && [[ $SYSTEM_TYPE == U* ]]; then
 	echo "${BLUE}Setting up fzf shell integration (Ubuntu)${RESTORE}"
 	if [[ ! -d "$HOME/.fzf" ]]; then
 		git clone --depth 1 https://github.com/junegunn/fzf.git "$HOME/.fzf"
