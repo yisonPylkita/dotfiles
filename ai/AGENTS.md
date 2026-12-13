@@ -65,6 +65,10 @@ without approval.
 When the interactive setup is installed, the global `/web-debug` command
 provides a ready-made prompt for ad hoc browser work under these rules.
 
+For the task-owned Chrome window workflow, read
+`~/dotfiles/ai/BROWSER.md` before starting browser work. Skip it for tasks
+that are not frontend or browser work.
+
 ## Code review comments
 
 Never post, edit, or delete comments, replies, reviews, or approvals in a code

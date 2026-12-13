@@ -9,8 +9,9 @@ or the MCP server asks for approval, ask me to approve it and wait.
 
 Task: $ARGUMENTS
 
-Work only in a tab you create or a tab I explicitly point you to. Do not
-navigate, close, or modify other tabs. Prefer accessibility snapshots for
+Read `~/dotfiles/ai/BROWSER.md` first and use the task-owned AI window
+workflow. Work only in that window or in a tab I explicitly point you to. Do
+not navigate, close, or modify other tabs. Prefer accessibility snapshots for
 structure and text, and take screenshots only when visual appearance matters.
 Navigate or refresh before relying on page state, and verify outcomes from the
 page itself rather than from assumptions.

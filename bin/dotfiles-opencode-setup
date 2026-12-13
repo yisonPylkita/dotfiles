@@ -119,6 +119,8 @@ else
 	if ! opencode mcp add chrome-devtools --global -- \
 		npx -y "chrome-devtools-mcp@$mcp_version" \
 		--autoConnect \
+		--categoryExtensions \
+		--backgroundNewPages \
 		--no-usage-statistics \
 		--no-performance-crux \
 		--redact-network-headers; then
