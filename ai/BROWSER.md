@@ -49,6 +49,20 @@ AppleScript interface. Other platforms may support creating a window only; if
 the helper cannot create a task-owned window, use a task-owned tab instead and
 still never touch the user's other tabs.
 
+## Tampermonkey updates
+
+When the MCP is started with `--categoryExtensions`, Chrome extension pages are
+reachable. Tampermonkey is a Web Store extension, so `list_extensions` does not
+show it, but its dashboard is available at:
+
+`chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/options.html#nav=dashboard`
+
+Open the installed script’s Edit action, set the CodeMirror value to the built
+userscript, and save. This updates the script without the Tampermonkey install
+prompt. A fresh Chrome still needs Tampermonkey installed from the Web Store;
+Chrome does not allow silent Web Store installation. Cloud sync requires the
+user’s provider consent.
+
 ## Page IDs and listings
 
 - Always pass the target `pageId` on page-scoped tools. Page ID routing is
