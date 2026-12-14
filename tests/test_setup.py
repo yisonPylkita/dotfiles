@@ -68,6 +68,15 @@ class SetupConfigTests(unittest.TestCase):
         links[self.home / ".config/opencode/commands/web-debug.md"] = (
             ROOT / "opencode/commands/web-debug.md"
         )
+        links[self.home / ".config/opencode/plugins/deepseek-pricing/index.ts"] = (
+            ROOT / "opencode/plugins/deepseek-pricing/index.ts"
+        )
+        links[self.home / ".config/opencode/plugins/deepseek-pricing/schedule.mjs"] = (
+            ROOT / "opencode/plugins/deepseek-pricing/schedule.mjs"
+        )
+        links[self.home / ".config/opencode/plugins/deepseek-pricing/tui.tsx"] = (
+            ROOT / "opencode/plugins/deepseek-pricing/tui.tsx"
+        )
         for destination, source in links.items():
             self.assertTrue(destination.is_symlink())
             self.assertEqual(os.readlink(destination), str(source))

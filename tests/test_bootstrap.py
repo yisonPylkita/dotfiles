@@ -89,6 +89,9 @@ class BootstrapTests(unittest.TestCase):
             "ai/AGENTS.md",
             ".config/cd4a/config.json",
             "opencode/commands/web-debug.md",
+            "opencode/plugins/deepseek-pricing/index.ts",
+            "opencode/plugins/deepseek-pricing/schedule.mjs",
+            "opencode/plugins/deepseek-pricing/tui.tsx",
         ]
         for relative in files:
             source = ROOT / relative

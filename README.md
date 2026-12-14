@@ -24,6 +24,22 @@ defaults for the CLI, links the generated `~/.config/ai/AGENTS.md` into
 OpenCode, and installs the global `/web-debug` command. The default server
 setup does not install or configure any of this.
 
+With `--gui`, setup also links the auto-discovered `deepseek-pricing` plugin
+into `~/.config/opencode/plugins/deepseek-pricing/`, adding a DeepSeek pricing
+badge to both the home and session prompt footers. Off-peak shows the dot and
+`50% off` label in the theme's success color, while peak shows the dot and
+`normal` label in the theme's warning color alongside muted `DeepSeek`
+branding. Peak pricing applies Monday through Friday 09:00-12:00 and
+14:00-18:00 Beijing time (UTC+8; 01:00-04:00 and 06:00-10:00 UTC), excluding
+Chinese public holidays; all other times, including full weekends and
+holidays, are off-peak at 50% off, with start-inclusive and end-exclusive
+boundaries. Full official State Council holiday periods are built in for 2026
+and 2027, weekend make-up workdays remain off-peak, and years beyond 2027 fall
+back to weekday/weekend rules. Update the ranges in
+`opencode/plugins/deepseek-pricing/schedule.mjs` when the next State Council
+schedule is published. See the [DeepSeek API pricing
+documentation](https://api-docs.deepseek.com/quick_start/pricing).
+
 `ai-chrome` starts a dedicated, visible Chrome instance per
 repository/workspace on demand. The profile key comes from the Git repository
 root (or the working directory outside Git), and persistent data lives under
