@@ -1,7 +1,16 @@
+import json
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class Cd4aConfigTests(unittest.TestCase):
+    def test_keeps_background_defaults_without_a_shared_browser_endpoint(self):
+        config = json.loads((ROOT / ".config/cd4a/config.json").read_text())
+        self.assertTrue(config["backgroundNewPages"])
+        self.assertNotIn("autoConnect", config)
+        self.assertNotIn("browserUrl", config)
 
 
 class AlacrittyConfigTests(unittest.TestCase):

@@ -127,16 +127,16 @@ class OpenCodeSetupTests(unittest.TestCase):
 
     def test_first_run_installs_cli_skills_and_registers_mcp_once(self):
         first = self.run_setup()
-        self.assertIn("Chrome browser access requires", first.stdout)
+        self.assertIn("Chrome browser access uses a dedicated persistent agent Chrome profile per repository", first.stdout)
         self.assertIn("Installed skill: chrome-devtools", first.stdout)
         self.assertEqual(self.install_log.read_text(), "installed\n")
         calls = self.call_log.read_text()
         self.assertIn("npm install --global chrome-devtools-mcp@latest", calls)
-        self.assertIn("opencode mcp add chrome-devtools --global --", calls)
-        self.assertIn("--autoConnect", calls)
-        self.assertIn("--no-usage-statistics", calls)
-        self.assertIn("--no-performance-crux", calls)
-        self.assertIn("--redact-network-headers", calls)
+        self.assertIn(
+            f"opencode mcp add chrome-devtools --global -- {ROOT / 'bin' / 'ai-chrome'} mcp",
+            calls,
+        )
+        self.assertNotIn("--autoConnect", calls)
         self.assertTrue(self.mcp_state.is_file())
         for name in SKILLS:
             self.assertEqual(

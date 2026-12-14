@@ -84,6 +84,7 @@ class BootstrapTests(unittest.TestCase):
             "bin/dotfiles-rust-update",
             "bin/dotfiles-ai-build",
             "bin/dotfiles-opencode-setup",
+            "bin/ai-chrome",
             "bin/rustup-report",
             "ai/AGENTS.md",
             ".config/cd4a/config.json",

@@ -22,6 +22,13 @@ require_command() {
 require_command npm
 require_command opencode
 
+script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ai_chrome="$script_dir/ai-chrome"
+if [[ ! -x "$ai_chrome" ]]; then
+	printf 'Error: ai-chrome helper is missing or not executable: %s\n' "$ai_chrome" >&2
+	exit 1
+fi
+
 mcp_version="${CHROME_DEVTOOLS_MCP_VERSION:-latest}"
 package_root="$(npm root -g)"
 package_dir="$package_root/chrome-devtools-mcp"
@@ -116,14 +123,7 @@ if mcp_listed || mcp_configured; then
 	printf 'Chrome DevTools MCP server is already registered.\n'
 else
 	registration_attempted=true
-	if ! opencode mcp add chrome-devtools --global -- \
-		npx -y "chrome-devtools-mcp@$mcp_version" \
-		--autoConnect \
-		--categoryExtensions \
-		--backgroundNewPages \
-		--no-usage-statistics \
-		--no-performance-crux \
-		--redact-network-headers; then
+	if ! opencode mcp add chrome-devtools --global -- "$ai_chrome" mcp; then
 		printf 'Error: failed to register the chrome-devtools MCP server.\n' >&2
 		exit 1
 	fi
@@ -139,4 +139,4 @@ if ! mcp_listed; then
 	printf 'Warning: opencode mcp list did not report chrome-devtools; the configuration contains it.\n' >&2
 fi
 
-printf "Chrome browser access requires enabling remote debugging at chrome://inspect/#remote-debugging and approving Chrome's consent prompt.\n"
+printf 'Chrome browser access uses a dedicated persistent agent Chrome profile per repository, managed by %s; no debugging approval prompt is needed.\n' "$ai_chrome"

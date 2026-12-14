@@ -1,5 +1,5 @@
 {
-  "autoConnect": true,
+  "backgroundNewPages": true,
   "usageStatistics": false,
   "performanceCrux": false,
   "redactNetworkHeaders": true,

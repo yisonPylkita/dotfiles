@@ -18,18 +18,38 @@ The AI and browser stack is installed only with `--gui`. That mode installs
 OpenCode when it is missing, installs `chrome-devtools-mcp` globally
 (including the `chrome-devtools` CLI), copies Google's official skills into
 `~/.config/opencode/skills`, and registers the official `chrome-devtools` MCP
-server in the global OpenCode configuration with `--autoConnect`. It seeds
-`~/.config/cd4a/config.json` so CLI daemon starts attach to the running browser
-instead of launching an isolated one, links the generated
-`~/.config/ai/AGENTS.md` into OpenCode, and installs the global `/web-debug`
-command. The default server setup does not install or configure any of this.
+server in the global OpenCode configuration to run `~/dotfiles/bin/ai-chrome
+mcp`. It seeds `~/.config/cd4a/config.json` with background page and telemetry
+defaults for the CLI, links the generated `~/.config/ai/AGENTS.md` into
+OpenCode, and installs the global `/web-debug` command. The default server
+setup does not install or configure any of this.
 
-Chrome access still needs a one-time user consent: enable remote debugging at
-`chrome://inspect/#remote-debugging` in the profile you want agents to use,
-keep that browser running, and approve Chrome's debugging dialog. Setup does
-not approve it, open a browser, or expose a debugging port. The MCP server and
-CLI reuse the existing profile; page data and screenshots reach the selected
-model provider, so avoid sensitive tabs when working with untrusted models.
+`ai-chrome` starts a dedicated, visible Chrome instance per
+repository/workspace on demand. The profile key comes from the Git repository
+root (or the working directory outside Git), and persistent data lives under
+`~/.local/share/ai-chrome/profiles/<profile-key>/profile`. Each Chrome instance
+uses an ephemeral loopback debugging port discovered from its profile's
+`DevToolsActivePort` file and launches without a startup window; its window is
+created over CDP in the background. Attaching and page operations do not steal
+focus or trigger Chrome's per-connection "Allow remote debugging?" prompt. The
+wrapper passes `--backgroundNewPages` and `--pageIdRouting` to
+`chrome-devtools-mcp`. The personal Chrome profile is never opened, copied, or
+modified. `~/dotfiles/bin/ai-window` manages task-owned marker tabs in the
+current workspace's agent Chrome window.
+
+Multiple repositories can run simultaneously with separate Chrome processes,
+windows, profiles, ports, cookies, and login state. Log in once in a
+repository's agent Chrome window where needed; that repository's sessions reopen
+with the same credentials after window closes, kills, and restarts. Sessions in
+the same repository share that repository's profile and login state. Personal
+Chrome logins and extensions are not shared, because Chrome requires
+per-connection approval to expose the default profile. Setup does not open a
+browser; the first MCP session in a workspace starts that workspace's agent
+Chrome automatically. `~/dotfiles/bin/ai-chrome stop` closes only the current
+workspace's instance and debugging port, and the CLI is run through
+`~/dotfiles/bin/ai-chrome cli <command...>`. Page data and screenshots reach
+the selected model provider, so treat the persistent agent profiles as
+sensitive when working with untrusted models.
 
 Managed files are linked individually to this checkout, so unrelated files in configuration directories remain in place. Keep the checkout at its installed location, or rerun setup after moving it. Zsh paths follow `ZDOTDIR`, and XDG configuration links follow `XDG_CONFIG_HOME`.
 
