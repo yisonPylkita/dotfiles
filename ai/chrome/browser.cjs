@@ -5,6 +5,7 @@ const path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { withLock } = require("./lock.cjs");
 const { writeContextMeta } = require("./profile.cjs");
+const { registerOwner, releaseOwner, startReaper } = require("./lifecycle.cjs");
 
 function parsePort(raw) {
   const value = Number(raw);
@@ -107,6 +108,11 @@ async function fetchVersion(context, timeoutMs = 800) {
 async function fetchPages(port) {
   const targets = await fetchJson(`http://127.0.0.1:${port}/json/list`, 3000);
   return targets.filter((target) => target.type === "page");
+}
+
+async function fetchPageIds(port) {
+  const targets = await fetchJson(`http://127.0.0.1:${port}/json/list`, 3000);
+  return targets.filter((target) => target.type === "page").map((target) => target.id);
 }
 
 async function withCdp(context, callback) {
@@ -277,17 +283,56 @@ async function ensureWindow(context, version) {
 }
 
 async function ensureAll(context) {
-  return withLock(context.lockPath, async () => {
-    const chrome = await ensureChrome(context);
-    const window = await ensureWindow(context, chrome.version);
-    writeContextMeta(context);
-    return {
-      started: chrome.started,
-      windowCreated: window.created,
-      pages: window.pages.length,
-      version: chrome.version,
-    };
-  });
+  const lifecycleEnabled = context.lifecycleEnabled === true;
+  const ownerId = lifecycleEnabled ? await registerOwner(context, "operation") : null;
+  try {
+    const result = await withLock(context.lockPath, async () => {
+      const chrome = await ensureChrome(context);
+      const window = await ensureWindow(context, chrome.version);
+      const windowPath = context.windowPath || path.join(context.stateDir, "window.json");
+      if (window.targetId) {
+        fs.mkdirSync(context.stateDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(windowPath, `${JSON.stringify({ port: chrome.version.port, target_id: window.targetId })}\n`, { mode: 0o600 });
+      } else {
+        try {
+          const current = JSON.parse(fs.readFileSync(windowPath, "utf8"));
+          if (current.port !== chrome.version.port) fs.rmSync(windowPath, { force: true });
+        } catch {}
+      }
+      writeContextMeta(context);
+      return {
+        started: chrome.started,
+        windowCreated: window.created,
+        pages: window.pages.length,
+        version: chrome.version,
+      };
+    });
+    if (lifecycleEnabled) await startReaper(context, result.version.port);
+    return result;
+  } finally {
+    if (ownerId) await releaseOwner(context, ownerId);
+  }
+}
+
+async function closeInfrastructureTarget(context, port) {
+  const windowPath = context.windowPath || path.join(context.stateDir, "window.json");
+  let owned;
+  try {
+    owned = JSON.parse(fs.readFileSync(windowPath, "utf8"));
+  } catch {
+    return false;
+  }
+  if (owned.port !== port || !owned.target_id) return false;
+  const pages = await fetchPages(port);
+  const target = pages.find((page) => page.id === owned.target_id && page.url === START_URL);
+  const exists = Boolean(target);
+  if (exists) {
+    await withCdp(context, async (send) => {
+      await send("Target.closeTarget", { targetId: owned.target_id });
+    });
+  }
+  fs.rmSync(windowPath, { force: true });
+  return exists;
 }
 
 function agentChromePid(context) {
@@ -339,4 +384,4 @@ async function stopChrome(context) {
   return { profile_key: context.key, workspace: context.workspace, stopped: false, reason: "Chrome did not exit" };
 }
 
-module.exports = { ensureAll, fetchPages, fetchVersion, findOnPath, stopChrome, withCdp };
+module.exports = { closeInfrastructureTarget, ensureAll, fetchPageIds, fetchPages, fetchVersion, findOnPath, stopChrome, withCdp };

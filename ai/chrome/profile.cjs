@@ -124,9 +124,11 @@ function resolveContext() {
     userDataDir,
     stateDir,
     cacheDir,
+    lifecycleEnabled: true,
     activePortPath: path.join(userDataDir, "DevToolsActivePort"),
     logPath: path.join(stateDir, "chrome.log"),
     lockPath: path.join(stateDir, "launch.lock"),
+    windowPath: path.join(stateDir, "window.json"),
     metaPath: path.join(profilesDataRoot, key, "meta.json"),
   };
 }

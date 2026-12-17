@@ -4,6 +4,7 @@ const path = require("node:path");
 const { withLock } = require("./lock.cjs");
 const { parseArgs } = require("node:util");
 const { ensureAll, fetchPages, fetchVersion, withCdp } = require("./browser.cjs");
+const { registerOwner, releaseOwner } = require("./lifecycle.cjs");
 
 const TITLE_PREFIX = "AI · ";
 
@@ -228,17 +229,42 @@ async function sessionStatus(context, session) {
   return { session, window: exists, ...visibleData(cached) };
 }
 
+function hasOwnedSessions(context, pageIds) {
+  const targets = new Set(pageIds);
+  let entries = [];
+  try {
+    entries = fs.readdirSync(context.cacheDir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    const data = readSession(path.join(context.cacheDir, entry.name));
+    if (typeof data?.session !== "string" || data.profile_key !== context.key) continue;
+    if (targets.has(data.target_id)) return true;
+    const openedTargets = new Set(data.opened_targets || []);
+    if ([...openedTargets].some((targetId) => targets.has(targetId))) return true;
+  }
+  return false;
+}
+
 async function runSession(context, argv) {
   const args = parseSessionArgs(argv);
   const session = sessionName(args);
   if (args.status) return sessionStatus(context, session);
-  const key = crypto.createHash("sha256").update(session).digest("hex");
-  return withLock(path.join(context.cacheDir, `${key}.lock`), async () => {
-    if (args.close) return closeSession(context, session);
-    if (args.open) return openSessionTab(context, session, args.open);
-    const { data, created } = await ensureSession(context, session);
-    return { ...visibleData(data), created };
-  });
+  const lifecycleEnabled = context.lifecycleEnabled === true;
+  const ownerId = lifecycleEnabled ? await registerOwner(context, "operation") : null;
+  try {
+    const key = crypto.createHash("sha256").update(session).digest("hex");
+    return await withLock(path.join(context.cacheDir, `${key}.lock`), async () => {
+      if (args.close) return closeSession(context, session);
+      if (args.open) return openSessionTab(context, session, args.open);
+      const { data, created } = await ensureSession(context, session);
+      return { ...visibleData(data), created };
+    });
+  } finally {
+    if (ownerId) await releaseOwner(context, ownerId, { immediate: Boolean(args.close) });
+  }
 }
 
-module.exports = { runSession };
+module.exports = { hasOwnedSessions, runSession };

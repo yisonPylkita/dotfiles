@@ -100,9 +100,10 @@ explicit approval.
   `chrome-devtools` against a fixed port or with `--autoConnect`. Do not drive
   the same tab from both interfaces.
 - Each workspace's agent Chrome listens only on loopback with an ephemeral
-  port. Stop the current repository's instance with
-  `~/dotfiles/bin/ai-chrome stop` once all sessions using that profile have
-  finished. Never expose the debugging endpoint to the network.
+  port. The wrapper cleans it up after the final session exits when no task or
+  unowned tabs need to remain open. Use `~/dotfiles/bin/ai-chrome stop` only
+  when intentionally ending every session using that profile. Never expose
+  the debugging endpoint to the network.
 
 When the interactive setup is installed, the global `/web-debug` command
 provides a ready-made prompt for ad hoc browser work under these rules.

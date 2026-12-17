@@ -47,7 +47,10 @@ workspace directory. Its loopback proxy starts Chrome on the first DevTools
 connection. The wrapper passes the proxy's `--browserUrl http://127.0.0.1:<port>`,
 `--categoryExtensions`, `--backgroundNewPages`, `--pageIdRouting`,
 `--no-usage-statistics`, `--no-performance-crux`, and
-`--redact-network-headers`.
+`--redact-network-headers`, and `--idleTimeout=10m`. An idle MCP connection
+disconnects from Chrome after ten minutes. The wrapper stops the browser only
+when no other session is using it and no task-owned or unowned tabs need to
+stay open. A later tool call starts Chrome again with the same profile.
 
 Log in once in a repository's agent Chrome window for sites that need
 authentication. From then on that repository's sessions reopen with the same
@@ -210,14 +213,18 @@ Each workspace's agent Chrome keeps its loopback debugging endpoint open while
 it runs, and its window is visible if you switch to it. Any Chrome
 remote-debugging disclosure is confined to the dedicated agent Chrome instance;
 never weaken Chrome security settings or try to suppress it. Closing session
-tabs does not stop the browser or disconnect MCP.
+tabs does not disconnect MCP. The wrapper keeps Chrome available while a
+session or task-owned tab is active.
 
 When browser work is finished:
 
 1. Close the session's tabs with `ai-window --close`.
-2. Stop Chrome with `~/dotfiles/bin/ai-chrome stop` once all sessions using
-   that profile have finished. This closes the debugging port for everyone.
-3. Never expose the debugging endpoint beyond loopback.
+2. Let the MCP client exit so its browser connection can be released. The
+   wrapper stops Chrome when the final session is done and no other tabs need
+   to remain open.
+3. Use `~/dotfiles/bin/ai-chrome stop` only when you intend to end every
+   session using that profile. This also stops its CLI daemon.
+4. Never expose the debugging endpoint beyond loopback.
 
 If a site asks for approval, a permission, a login, or a CAPTCHA, stop and let
 the user handle it.

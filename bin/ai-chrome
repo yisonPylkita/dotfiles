@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 const { resolveContext } = require("../ai/chrome/profile.cjs");
-const { ensureAll, fetchPages, fetchVersion, stopChrome } = require("../ai/chrome/browser.cjs");
+const { ensureAll, fetchPages, fetchVersion } = require("../ai/chrome/browser.cjs");
 const { runCli, runMcp } = require("../ai/chrome/devtools.cjs");
+const { stopProfile } = require("../ai/chrome/lifecycle.cjs");
 const { runSession } = require("../ai/chrome/sessions.cjs");
 
 function describe(context, version, pages) {
@@ -40,7 +41,7 @@ async function main([command = "ensure", ...args]) {
     case "session":
       return runSession(context, args);
     case "stop":
-      return stopChrome(context);
+      return stopProfile(context);
     case "ensure": {
       const result = await ensureAll(context);
       return {

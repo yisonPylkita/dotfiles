@@ -117,10 +117,10 @@ test("the installed MCP server starts without touching Chrome", async (t) => {
     '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n', { mode: 0o755 });
   const args = await chrome("mcp");
   assert.match(args[args.indexOf("--browserUrl") + 1], /^http:\/\/127\.0\.0\.1:\d+$/);
-  for (const flag of ["--pageIdRouting", "--backgroundNewPages", "--redact-network-headers"]) {
+  for (const flag of ["--pageIdRouting", "--backgroundNewPages", "--redact-network-headers", "--idleTimeout=10m"]) {
     assert.ok(args.includes(flag));
   }
-  assert.equal(fs.existsSync(path.join(root, ".local")), false);
+  assert.equal(fs.existsSync(path.join(root, ".local/share/ai-chrome/profiles")), false);
 });
 
 test("the proxy waits for a connection, retries failed startup and forwards to Chrome", async (t) => {
@@ -149,6 +149,8 @@ echo "$*" >> commands
 case "$1" in
   status) echo 'daemon is running.' ;;
   start) exit 0 ;;
+  stop) exit 0 ;;
+  list_pages) echo '"page-1"' ;;
   *) printf '"%s"\\n' "$CHROME_DEVTOOLS_SESSION_ID" ;;
 esac
 `;
@@ -165,14 +167,17 @@ esac
   }
   const first = await connect();
   const id = await chrome("cli", "list_pages");
-  assert.match(id, /^[0-9a-f]{32}$/);
+  assert.equal(id, "page-1");
   assert.equal(await chrome("cli", "list_pages"), id);
   const second = await connect();
   assert.equal(await chrome("cli", "list_pages"), id);
-  const starts = fs.readFileSync(commands, "utf8").split("\n").filter((line) => line.startsWith("start "));
+  const commandLines = fs.readFileSync(commands, "utf8").split("\n");
+  const starts = commandLines.filter((line) => line.startsWith("start "));
+  assert.equal(commandLines.filter((line) => line.startsWith("stop ")).length, 0);
   assert.equal(starts.length, 2);
+  const sessionId = starts[0].match(/--sessionId ([0-9a-f]{32})/)[1];
   for (const [index, port] of [first, second].entries()) {
-    assert.ok(starts[index].includes(`--sessionId ${id} --browserUrl http://127.0.0.1:${port} `));
+    assert.ok(starts[index].includes(`--sessionId ${sessionId} --browserUrl http://127.0.0.1:${port} `));
     assert.ok(starts[index].includes("--backgroundNewPages"));
   }
 });

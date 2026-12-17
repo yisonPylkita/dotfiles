@@ -67,11 +67,15 @@ target ID and cannot be substituted for an MCP page ID. Avoid printing other
 tabs' titles and URLs.
 
 For scripted work use `~/dotfiles/bin/ai-chrome cli <command...>`. It connects
-a profile-specific CLI daemon to the same Chrome instance. Choose one interface
-per tab so two clients do not race to change the page.
+a profile-specific CLI daemon to the same Chrome instance. The daemon stays
+available between commands so page IDs and request history remain available.
+Choose one interface per tab so two clients do not race to change the page.
 
-When finished, close the task's tabs. Stop Chrome only when nobody else is
-using that profile.
+When finished, close the task's tabs. The wrapper stops Chrome when the final
+session exits and no other task-owned or unowned tabs need to remain open. For
+a CLI-only profile with no open task or unowned tabs, it keeps Chrome and the
+CLI daemon alive for ten minutes after the last command so a short command gap
+does not discard page IDs.
 
 ```sh
 ~/dotfiles/bin/ai-window --session checkout-form --close
@@ -79,8 +83,10 @@ using that profile.
 ```
 
 Closing a task does not close tabs opened independently of `ai-window`.
-Stopping Chrome ends **every session using that profile** and closes its
-debugging port. The profile remains on disk.
+Automatic cleanup preserves task-owned tabs until their session is closed and
+preserves unowned tabs. Stopping Chrome ends **every session using that
+profile** and closes its CLI daemon and debugging port. The profile remains on
+disk.
 
 ## How isolation works
 
@@ -151,10 +157,12 @@ The default directories follow `XDG_DATA_HOME`, `XDG_STATE_HOME` and
 [The entry point](../../bin/ai-chrome) dispatches commands.
 [profile.cjs](profile.cjs) selects storage, [browser.cjs](browser.cjs) manages
 Chrome and its debugging connection, [sessions.cjs](sessions.cjs) tracks tabs,
-[lock.cjs](lock.cjs) coordinates processes, and [devtools.cjs](devtools.cjs)
-connects the two Google tools.
-Run `node --test tests/ai-chrome.test.cjs` from the dotfiles root to check the
-wrapper with temporary profiles and local test servers.
+[lock.cjs](lock.cjs) coordinates processes, [lifecycle.cjs](lifecycle.cjs) tracks
+profile users, and [reaper.cjs](reaper.cjs) handles idle and stale owners.
+[devtools.cjs](devtools.cjs) connects the two Google tools. Run
+`node --test tests/ai-chrome.test.cjs tests/ai-chrome-lifecycle.test.cjs` from
+the dotfiles root to check the wrapper with temporary profiles and local test
+servers.
 
 ## Upstream status and when to retire the wrapper
 
