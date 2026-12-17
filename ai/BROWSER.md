@@ -18,7 +18,9 @@ windows.
 
 - Profile key: the Git repository root for the current working directory
   (`.git` directory or worktree file), or the working directory itself outside
-  Git. The key is a safe name plus a short path hash.
+  Git. The key is a safe name plus a short path hash. Linked worktrees are
+  separate unless `AI_CHROME_PROFILE_SCOPE=repository` is set consistently
+  for both the MCP server and shell helpers. See the [wrapper README](chrome/README.md).
 - Profile data: `~/.local/share/ai-chrome/profiles/<profile-key>/profile`
   (metadata in `meta.json` alongside it). It is persistent, so cookies, logins,
   and extensions in that workspace's profile survive Chrome restarts, window
@@ -30,7 +32,7 @@ windows.
 - Multiple repositories can run simultaneously, each with its own Chrome
   process, profile, window, loopback port, cookies, and login state. Killing or
   stopping one workspace's Chrome does not affect another workspace's profile.
-- Sessions in the same repository share that repository's Chrome profile,
+- Sessions in the same checkout share its Chrome profile,
   window, and login state; they stay separated by marker tabs and page IDs.
   Set `AI_CHROME_PROFILE_KEY` to use a different persistent profile name, or
   `AI_CHROME_WORKSPACE` to resolve the profile from another path.
@@ -41,8 +43,8 @@ windows.
   never copy the personal Chrome profile or export its cookies.
 
 The MCP server is launched through `~/dotfiles/bin/ai-chrome mcp` from the
-workspace directory. The wrapper ensures that workspace's Chrome is running and
-passes the discovered `--browserUrl http://127.0.0.1:<port>`,
+workspace directory. Its loopback proxy starts Chrome on the first DevTools
+connection. The wrapper passes the proxy's `--browserUrl http://127.0.0.1:<port>`,
 `--categoryExtensions`, `--backgroundNewPages`, `--pageIdRouting`,
 `--no-usage-statistics`, `--no-performance-crux`, and
 `--redact-network-headers`.
@@ -64,7 +66,7 @@ Work in task-owned tabs inside the current workspace's agent Chrome window:
 
 This is a workflow boundary, not a security boundary. Other sessions sharing
 the same repository profile can see and reach each other's tabs and
-authenticated data. Treat other sessions' tabs, other profiles' profiles, and
+authenticated data. Treat other sessions' tabs, other profiles, and
 the user's personal Chrome as off-limits.
 
 ## Session helper
@@ -75,8 +77,9 @@ the user's personal Chrome as off-limits.
 ~/dotfiles/bin/ai-window --close
 ```
 
-It uses `OPENCODE_SESSION_ID` when available. For another harness, pass a
-stable name:
+The helper recognizes OpenCode, Codex (including `CODEX_THREAD_ID`) and Claude
+session IDs. When no ID is available it uses the parent process ID. Pass a
+stable name when commands run in separate shells.
 
 ```bash
 ~/dotfiles/bin/ai-window --session my-session
@@ -98,7 +101,7 @@ The wrapper can also be used directly:
 ~/dotfiles/bin/ai-chrome ensure   # start this workspace's Chrome and ensure a background window
 ~/dotfiles/bin/ai-chrome status   # report profile, endpoint, and page count without starting
 ~/dotfiles/bin/ai-chrome stop     # stop this workspace's Chrome (SIGTERM, no focus change)
-~/dotfiles/bin/ai-chrome mcp      # ensure Chrome and run chrome-devtools-mcp on stdio
+~/dotfiles/bin/ai-chrome mcp      # run MCP on stdio and start Chrome on demand
 ~/dotfiles/bin/ai-chrome cli ...  # run chrome-devtools CLI against this workspace's Chrome
 ```
 
@@ -212,8 +215,8 @@ tabs does not stop the browser or disconnect MCP.
 When browser work is finished:
 
 1. Close the session's tabs with `ai-window --close`.
-2. Leave the workspace's agent Chrome running for reuse, or stop it with
-   `~/dotfiles/bin/ai-chrome stop` when you want that debugging port closed.
+2. Stop Chrome with `~/dotfiles/bin/ai-chrome stop` once all sessions using
+   that profile have finished. This closes the debugging port for everyone.
 3. Never expose the debugging endpoint beyond loopback.
 
 If a site asks for approval, a permission, a login, or a CAPTCHA, stop and let
@@ -223,7 +226,7 @@ the user handle it.
 
 Each session gets its own marker tab and task tabs in its workspace's agent
 Chrome window. Do not touch another session's tabs, marker, or cache. Sessions
-in the same repository share that repository's Chrome profile and its logins;
+in the same checkout share its Chrome profile and logins. By default,
 different repositories use separate profiles, Chrome instances, ports, and
 logins. Isolation between repositories is real at the browser-profile level;
 within one repository, isolation between sessions is organizational only.

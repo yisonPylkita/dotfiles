@@ -7,6 +7,16 @@ Shared by Codex, Claude Code, and OpenCode. Generic rules live in
 `~/.claude/CLAUDE.md`, and `~/.config/opencode/AGENTS.md` link to. Edit the
 sources, not the generated file.
 
+## Applying dotfiles changes
+
+When working in `~/dotfiles` on an interactive machine, mention early that
+the usual final step after a push is to rerun GUI setup. Once the changes
+are committed and pushed, summarize what setup will refresh and ask me
+whether to run `bash ~/dotfiles/new.bash --gui`. Wait for my explicit
+approval at that point. Approval to commit or push does not authorize
+setup. If I approve, run it from the updated checkout, verify the affected
+tools and report any remaining restarts or manual steps.
+
 ## Cost controls
 
 Never enable Fast mode or select the `fast` or `priority` service tier. Always
@@ -35,7 +45,7 @@ a subagent added before reporting its work as complete.
 
 On a machine with the interactive `--gui` setup, use the official Chrome
 DevTools MCP server for web development, browser debugging, testing, and
-automation. That setup registers it globally for OpenCode and connects it to a
+automation. That setup registers it for OpenCode and Codex and connects it to a
 dedicated, visible, persistent agent Chrome profile per repository/workspace
 over loopback through `~/dotfiles/bin/ai-chrome`, so no per-connection Chrome
 approval prompt is needed. Each repository gets its own isolated Chrome
@@ -91,8 +101,8 @@ explicit approval.
   the same tab from both interfaces.
 - Each workspace's agent Chrome listens only on loopback with an ephemeral
   port. Stop the current repository's instance with
-  `~/dotfiles/bin/ai-chrome stop` when browser work is finished, and never
-  expose the debugging endpoint to the network.
+  `~/dotfiles/bin/ai-chrome stop` once all sessions using that profile have
+  finished. Never expose the debugging endpoint to the network.
 
 When the interactive setup is installed, the global `/web-debug` command
 provides a ready-made prompt for ad hoc browser work under these rules.

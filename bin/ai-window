@@ -1,2 +1,2 @@
 #!/bin/sh
-exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/ai-chrome" session "$@"
+exec "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/ai-chrome" session "$@"

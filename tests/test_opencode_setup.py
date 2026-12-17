@@ -75,6 +75,7 @@ class OpenCodeSetupTests(unittest.TestCase):
             '  mkdir -p "$HOME/.local/bin"\n'
             '  printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.local/bin/chrome-devtools"\n'
             '  chmod 755 "$HOME/.local/bin/chrome-devtools"\n'
+            '  cp "$HOME/.local/bin/chrome-devtools" "$HOME/.local/bin/chrome-devtools-mcp"\n'
             '  printf "installed\\n" >> "$INSTALL_LOG"\n'
             '  ;;\n'
             'esac\n'
@@ -150,6 +151,43 @@ class OpenCodeSetupTests(unittest.TestCase):
         calls = self.call_log.read_text()
         self.assertEqual(calls.count("npm install --global"), 1)
         self.assertEqual(calls.count("opencode mcp add "), 1)
+
+    def _write_codex(self):
+        codex = self.bin / "codex"
+        codex.write_text(
+            "#!/bin/sh\n"
+            'printf "codex %s\\n" "$*" >> "$CALL_LOG"\n'
+            'case "$2" in\n'
+            '  get) test -f "$HOME/codex-entry" ;;\n'
+            '  list) printf "[]"; exit "${LIST_STATUS:-0}" ;;\n'
+            '  add) printf "%s" "$*" > "$HOME/codex-entry" ;;\n'
+            "esac\n"
+        )
+        codex.chmod(0o755)
+
+    def test_registers_codex_once_and_preserves_existing_entry(self):
+        self._write_codex()
+        self.run_setup()
+        entry = self.home / "codex-entry"
+        self.assertEqual(entry.read_text(), f"mcp add chrome-devtools -- {ROOT / 'bin/ai-chrome'} mcp")
+        entry.write_text("custom configuration")
+        self.run_setup()
+        self.assertEqual(entry.read_text(), "custom configuration")
+        self.assertEqual(self.call_log.read_text().count("codex mcp add "), 1)
+
+    def test_codex_configuration_error_does_not_trigger_registration(self):
+        self._write_codex()
+        result = self.run_setup(check=False, extra_env={"LIST_STATUS": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("codex mcp add ", self.call_log.read_text())
+
+    def test_missing_server_is_repaired_even_when_cli_exists(self):
+        self.run_setup()
+        server = self.home / ".local/bin/chrome-devtools-mcp"
+        server.unlink()
+        self.run_setup(extra_env={"AI_CHROME_MCP_VERSION": "1.16.0"})
+        self.assertTrue(server.is_file())
+        self.assertIn("npm install --global chrome-devtools-mcp@1.16.0", self.call_log.read_text())
 
     def test_changed_official_skill_is_backed_up_and_unrelated_skills_survive(self):
         self.run_setup()

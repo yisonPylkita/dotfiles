@@ -29,18 +29,16 @@ if [[ ! -x "$ai_chrome" ]]; then
 	exit 1
 fi
 
-mcp_version="${CHROME_DEVTOOLS_MCP_VERSION:-latest}"
+mcp_version="${AI_CHROME_MCP_VERSION:-${CHROME_DEVTOOLS_MCP_VERSION:-latest}}"
 package_root="$(npm root -g)"
 package_dir="$package_root/chrome-devtools-mcp"
-install_package=false
-if ! command -v chrome-devtools >/dev/null 2>&1; then
-	install_package=true
-fi
-if [[ ! -d "$package_dir/skills" ]]; then
-	install_package=true
-fi
+devtools_installed() {
+	local server
+	server="$(command -v chrome-devtools-mcp)" || return 1
+	[[ -x "${server%/*}/chrome-devtools" && -d "$package_dir/skills" ]]
+}
 
-if [[ "$install_package" == true ]]; then
+if ! devtools_installed; then
 	printf 'Installing chrome-devtools-mcp@%s...\n' "$mcp_version"
 	if ! npm install --global "chrome-devtools-mcp@$mcp_version"; then
 		printf 'Error: failed to install chrome-devtools-mcp@%s.\n' "$mcp_version" >&2
@@ -54,8 +52,8 @@ if [[ ! -d "$package_dir/skills" ]]; then
 	printf 'Error: chrome-devtools-mcp skills directory is missing: %s\n' "$package_dir/skills" >&2
 	exit 1
 fi
-if ! command -v chrome-devtools >/dev/null 2>&1; then
-	printf 'Error: chrome-devtools command is missing after installing chrome-devtools-mcp.\n' >&2
+if ! devtools_installed; then
+	printf 'Error: expected both chrome-devtools-mcp and chrome-devtools in the same bin directory.\n' >&2
 	exit 1
 fi
 
@@ -137,6 +135,20 @@ if [[ "$registration_attempted" == true ]]; then
 fi
 if ! mcp_listed; then
 	printf 'Warning: opencode mcp list did not report chrome-devtools; the configuration contains it.\n' >&2
+fi
+
+if command -v codex >/dev/null 2>&1; then
+	if codex mcp get chrome-devtools >/dev/null 2>&1; then
+		printf 'Codex already has a Chrome DevTools MCP entry. Leaving it unchanged.\n'
+	else
+		servers="$(codex mcp list --json)"
+		if grep -Eq '"name"[[:space:]]*:[[:space:]]*"chrome-devtools"' <<< "$servers"; then
+			printf 'Error: could not read the existing Codex Chrome DevTools MCP entry.\n' >&2
+			exit 1
+		fi
+		codex mcp add chrome-devtools -- "$ai_chrome" mcp
+		codex mcp get chrome-devtools >/dev/null
+	fi
 fi
 
 printf 'Chrome browser access uses a dedicated persistent agent Chrome profile per repository, managed by %s; no debugging approval prompt is needed.\n' "$ai_chrome"

@@ -306,6 +306,7 @@ class BootstrapTests(unittest.TestCase):
             '        done\n'
             '        printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.local/bin/chrome-devtools"\n'
             '        chmod 755 "$HOME/.local/bin/chrome-devtools"\n'
+            '        cp "$HOME/.local/bin/chrome-devtools" "$HOME/.local/bin/chrome-devtools-mcp"\n'
             '        ;;\n'
             '      @opencode/cli)\n'
             '        mkdir -p "$HOME/.local/bin"\n'
