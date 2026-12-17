@@ -12,6 +12,18 @@ Pass `--gui` to install the full interactive development environment: Node/fnm, 
 
 The full setup installs `cargo-binstall-latest`, which finds the newest crate version that has a prebuilt binary for the current platform before invoking `cargo-binstall`. It also installs `rustup-report`, which shows the disk usage of every installed Rust toolchain and lists additional toolchains for manual review, excluding the stable channel and toolchains marked active or default. The report cannot infer project pins and never removes toolchains. It runs at the end of setup and after each `sau` update.
 
+## Fork a Codex conversation in Zellij
+
+On the Codex Mac, include `terminal_title = ["activity", "project-name", "thread-id"]`
+under `[tui]` in `~/.codex/config.toml` and start or resume Codex. GUI setup
+installs the shortcut and leaves this machine-specific setting alone.
+
+Press **Ctrl+G → p → Shift+F** to fork the focused conversation into a pane
+on the right. Both sessions use the same directory and checkout. Zellij
+returns to locked mode. Keep the Codex title visible to Zellij. The shortcut
+requires a running Codex pane and a unique match for its displayed thread ID
+in the local Codex database. It does nothing if the ID is missing or ambiguous.
+
 ## Agent Chrome and OpenCode
 
 The interactive `--gui` setup installs Chrome DevTools MCP and its CLI,

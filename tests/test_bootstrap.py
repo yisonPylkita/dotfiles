@@ -83,6 +83,7 @@ class BootstrapTests(unittest.TestCase):
             ".pi/agent/extensions/pi-rtk-optimizer/config.json",
             "bin/dotfiles-rust-update",
             "bin/dotfiles-ai-build",
+            "bin/zellij-fork",
             "bin/dotfiles-opencode-setup",
             "bin/ai-chrome",
             "bin/rustup-report",

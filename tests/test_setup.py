@@ -52,6 +52,7 @@ class SetupConfigTests(unittest.TestCase):
             self.home / ".zshenv": ROOT / ".zshenv",
             self.home / ".zprofile": ROOT / ".zprofile",
             self.home / ".config/zellij/config.kdl": ROOT / ".config/zellij/config.kdl",
+            self.home / ".local/bin/zellij-fork": ROOT / "bin/zellij-fork",
             self.home / ".config/nvim/init.vim": ROOT / "nvim/init.vim",
             self.home / ".vimrc": ROOT / "nvim/init.vim",
             self.home / ".local/bin/cargo-binstall-latest": ROOT / "bin/cargo-binstall-latest",

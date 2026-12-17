@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+UUID_BASE = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}"
+THREAD_ID = rf"{UUID_BASE}[0-9a-f]{{12}}"
+TRUNCATED_THREAD_ID = rf"{UUID_BASE}[0-9a-f]{{3,11}}"
+
+
+def focused_thread_prefix():
+    origin = re.fullmatch(
+        r"terminal_([0-9]+)", os.environ.get("ZELLIJ_ORIGIN_PANE_ID", "")
+    )
+    if not origin:
+        raise ValueError("Run this command from a Zellij terminal pane binding")
+
+    panes = json.loads(
+        subprocess.check_output(["zellij", "action", "list-panes", "--all", "--json"])
+    )
+    pane = next(
+        (pane for pane in panes if pane["id"] == int(origin[1]) and not pane["is_plugin"]),
+        None,
+    )
+    if not pane or pane["exited"] or not any(
+        status.get("app") == "codex" for status in pane.get("program_status") or []
+    ):
+        raise ValueError("The originating pane is not running Codex")
+
+    title_component = pane["title"].rsplit(" | ", 1)[-1]
+    thread = re.fullmatch(rf"({THREAD_ID})|({TRUNCATED_THREAD_ID})\.\.\.", title_component)
+    if not thread:
+        raise ValueError("The Codex pane has no thread ID in its title")
+    return thread[1] or thread[2]
+
+
+def resolve_thread(prefix):
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    database = (codex_home / "state_5.sqlite").absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(database, uri=True, timeout=1)) as connection:
+        threads = connection.execute(
+            "SELECT id, cwd, archived FROM threads WHERE id GLOB ? LIMIT 2",
+            (prefix + "*",),
+        ).fetchall()
+    if len(threads) != 1:
+        raise ValueError("The Codex thread ID does not resolve uniquely")
+
+    thread_id, cwd, archived = threads[0]
+    working_directory = Path(cwd)
+    if (
+        archived
+        or not re.fullmatch(THREAD_ID, thread_id)
+        or not working_directory.is_absolute()
+        or not working_directory.is_dir()
+    ):
+        raise ValueError("The Codex thread or its working directory is unavailable")
+    return thread_id, cwd
+
+
+def main():
+    thread_id, cwd = resolve_thread(focused_thread_prefix())
+    subprocess.run(
+        [
+            "zellij", "action", "new-pane",
+            "--direction", "right", "--cwd", cwd,
+            "--", "codex", "fork", thread_id,
+        ],
+        check=True,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
+        sys.exit(f"zellij-fork: {error}")

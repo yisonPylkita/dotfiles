@@ -83,6 +83,7 @@ if [[ "$full_setup" == true ]]; then
 	add_link "$repo_dir/bin/dotfiles-rust-update" "$home_dir/.local/bin/dotfiles-rust-update"
 	add_link "$repo_dir/bin/dotfiles-ai-build" "$home_dir/.local/bin/dotfiles-ai-build"
 	add_link "$repo_dir/bin/rustup-report" "$home_dir/.local/bin/rustup-report"
+	add_link "$repo_dir/bin/zellij-fork" "$home_dir/.local/bin/zellij-fork"
 	add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
 	add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
 	add_link "$repo_dir/nvim/init.vim" "$home_dir/.vimrc"
