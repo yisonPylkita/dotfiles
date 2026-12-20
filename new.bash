@@ -380,9 +380,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 		"$HOME/.local/bin/rustup-report"
 	fi
 
-	# DeepSeek worker delegation is configured separately in ~/.codex (ds-worker);
-	# this bootstrap does not install a separate DeepSeek Codex home.
-
 	# Install pi extension dependencies silently (npm resolves through the
 	# system Node, or fnm when the system Node was too old)
 	if ! (cd "$HOME/.pi/agent/npm" && npm list --depth=0 >/dev/null 2>&1); then
