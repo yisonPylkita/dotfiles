@@ -87,7 +87,7 @@ if [[ "$full_setup" == true ]]; then
 	add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
 	add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
 	add_link "$repo_dir/nvim/init.vim" "$home_dir/.vimrc"
-	add_link "$repo_dir/.config/alacritty/alacritty.toml" "$config_home/alacritty/alacritty.toml"
+	add_link "$repo_dir/.config/ghostty/config.ghostty" "$config_home/ghostty/config.ghostty"
 	add_link "$repo_dir/opencode/commands/web-debug.md" "$config_home/opencode/commands/web-debug.md"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/index.ts" "$config_home/opencode/plugins/deepseek-pricing/index.ts"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/schedule.mjs" "$config_home/opencode/plugins/deepseek-pricing/schedule.mjs"

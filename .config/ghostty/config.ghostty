@@ -1,0 +1,37 @@
+background = #15141b
+foreground = #edecee
+cursor-color = #a277ff
+cursor-text = #edecee
+selection-background = #29263c
+selection-foreground = #edecee
+palette = 0=#110f18
+palette = 1=#ff6767
+palette = 2=#61ffca
+palette = 3=#ffca85
+palette = 4=#a277ff
+palette = 5=#a277ff
+palette = 6=#61ffca
+palette = 7=#edecee
+palette = 8=#4d4d4d
+palette = 9=#ff6767
+palette = 10=#61ffca
+palette = 11=#ffca85
+palette = 12=#a277ff
+palette = 13=#a277ff
+palette = 14=#61ffca
+palette = 15=#edecee
+font-family = CaskaydiaCove Nerd Font Mono
+font-size = 13
+window-decoration = none
+maximize = true
+window-save-state = never
+window-padding-x = 0
+window-padding-y = 0
+macos-option-as-alt = true
+mouse-hide-while-typing = true
+cursor-style = block
+cursor-style-blink = true
+scrollback-limit-lines = 100000
+command = /bin/zsh -l -c "zellij attach -c main || zellij"
+keybind = super+n=unbind
+keybind = super+t=unbind

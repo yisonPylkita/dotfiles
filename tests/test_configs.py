@@ -13,20 +13,26 @@ class Cd4aConfigTests(unittest.TestCase):
         self.assertNotIn("browserUrl", config)
 
 
-class AlacrittyConfigTests(unittest.TestCase):
+class GhosttyConfigTests(unittest.TestCase):
     def setUp(self):
-        self.config = (ROOT / ".config/alacritty/alacritty.toml").read_text()
+        self.config = (ROOT / ".config/ghostty/config.ghostty").read_text()
 
-    def test_keeps_maximized_window_without_decorations(self):
-        self.assertIn('startup_mode = "Maximized"', self.config)
-        self.assertIn('decorations = "none"', self.config)
-        self.assertNotIn('startup_mode = "Fullscreen"', self.config)
-        self.assertNotIn('startup_mode = "SimpleFullscreen"', self.config)
+    def test_starts_maximized_without_decorations(self):
+        self.assertIn("maximize = true", self.config)
+        self.assertIn("window-decoration = none", self.config)
+        self.assertIn("window-save-state = never", self.config)
+        self.assertNotIn("fullscreen = true", self.config)
 
-    def test_keeps_theme_shell_and_font(self):
-        self.assertIn('import = ["themes/themes/aura.toml"]', self.config)
-        self.assertIn('program = "/bin/zsh"', self.config)
-        self.assertIn('family = "CaskaydiaCove Nerd Font Mono"', self.config)
+    def test_keeps_theme_shell_font_and_keybinds(self):
+        self.assertIn("background = #15141b", self.config)
+        self.assertIn("selection-background = #29263c", self.config)
+        self.assertIn("font-family = CaskaydiaCove Nerd Font Mono", self.config)
+        self.assertIn(
+            'command = /bin/zsh -l -c "zellij attach -c main || zellij"',
+            self.config,
+        )
+        self.assertIn("keybind = super+n=unbind", self.config)
+        self.assertIn("keybind = super+t=unbind", self.config)
 
 
 class ZellijConfigTests(unittest.TestCase):

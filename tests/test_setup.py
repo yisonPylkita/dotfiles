@@ -83,7 +83,7 @@ class SetupConfigTests(unittest.TestCase):
             self.assertEqual(os.readlink(destination), str(source))
         self.assertEqual(generated.read_bytes(), (ROOT / "ai/AGENTS.md").read_bytes())
         self.assertNotIn("Backups stored under", first.stdout)
-        self.assertTrue((self.home / ".config/alacritty/alacritty.toml").is_symlink())
+        self.assertTrue((self.home / ".config/ghostty/config.ghostty").is_symlink())
 
         local_files = [
             self.home / ".zsh_local",
@@ -130,7 +130,7 @@ class SetupConfigTests(unittest.TestCase):
         self.assertFalse((self.home / ".vimrc").exists())
         self.assertFalse((self.home / ".config/nvim").exists())
         self.assertFalse((self.home / ".config/zellij").exists())
-        self.assertFalse((self.home / ".config/alacritty").exists())
+        self.assertFalse((self.home / ".config/ghostty").exists())
         self.assertFalse((self.home / ".config/ai").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertFalse((self.home / ".codex").exists())
@@ -320,13 +320,13 @@ class SetupConfigTests(unittest.TestCase):
         preserved = backup_dir / "originals" / str(self.home.resolve() / ".claude/CLAUDE.md").lstrip("/")
         self.assertEqual(preserved.read_bytes(), b"old claude\n")
 
-    def test_gui_helper_links_without_cloning_themes(self):
+    def test_gui_helper_links_ghostty_config(self):
         config_home = self.home / "config with spaces"
         self.run_helper("--gui", env={"XDG_CONFIG_HOME": str(config_home)})
-        alacritty = config_home / "alacritty/alacritty.toml"
-        self.assertTrue(alacritty.is_symlink())
-        self.assertEqual(os.readlink(alacritty), str(ROOT / ".config/alacritty/alacritty.toml"))
-        self.assertFalse((config_home / "alacritty/themes").exists())
+        ghostty = config_home / "ghostty/config.ghostty"
+        self.assertTrue(ghostty.is_symlink())
+        self.assertEqual(os.readlink(ghostty), str(ROOT / ".config/ghostty/config.ghostty"))
+        self.assertFalse((config_home / "alacritty").exists())
 
     def test_link_failure_rolls_back_prior_links_and_original_modes(self):
         (self.home / ".zshrc").write_bytes(b"original\n")

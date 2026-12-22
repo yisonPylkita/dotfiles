@@ -214,30 +214,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 			ensure_brew_cask codex
 		fi
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
-		if ! brew_cask_installed alacritty && [[ ! -d "/Applications/Alacritty.app" ]]; then
-			if ! "$BREW_BIN" install --cask alacritty; then
-				# Homebrew disabled the Alacritty cask on 2026-09-01. Fall back to
-				# the official GitHub release, which passes Gatekeeper on macOS 26.
-				echo "${BLUE}Homebrew cask unavailable; installing Alacritty from GitHub...${RESTORE}"
-				if [[ ! -d "/Applications/Alacritty.app" ]]; then
-					alacritty_version="${ALACRITTY_VERSION:-0.17.0}"
-					alacritty_tmp="$(mktemp -d)"
-					mkdir -p "$alacritty_tmp/mnt"
-					curl -fL "https://github.com/alacritty/alacritty/releases/download/v${alacritty_version}/Alacritty-v${alacritty_version}.dmg" -o "$alacritty_tmp/Alacritty.dmg"
-					hdiutil attach -nobrowse -quiet -mountpoint "$alacritty_tmp/mnt" "$alacritty_tmp/Alacritty.dmg"
-					sudo cp -R "$alacritty_tmp/mnt/Alacritty.app" /Applications/
-					hdiutil detach "$alacritty_tmp/mnt" -quiet
-					rm -rf "$alacritty_tmp"
-				fi
-			fi
-		fi
-		if [[ -d "/Applications/Alacritty.app" ]] && ! brew_cask_installed alacritty; then
-			# Reproduce the cask's command and terminfo links.
-			ln -sf /Applications/Alacritty.app/Contents/MacOS/alacritty "$("$BREW_BIN" --prefix)/bin/alacritty"
-			mkdir -p "$HOME/.terminfo/61"
-			ln -sf /Applications/Alacritty.app/Contents/Resources/61/alacritty "$HOME/.terminfo/61/alacritty"
-			ln -sf /Applications/Alacritty.app/Contents/Resources/61/alacritty-direct "$HOME/.terminfo/61/alacritty-direct"
-		fi
+		ensure_brew_cask ghostty
 	fi
 fi
 
@@ -384,13 +361,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 	# system Node, or fnm when the system Node was too old)
 	if ! (cd "$HOME/.pi/agent/npm" && npm list --depth=0 >/dev/null 2>&1); then
 		(cd "$HOME/.pi/agent/npm" && npm install --ignore-scripts >/dev/null)
-	fi
-fi
-
-if [[ "$GUI_SETUP" == true ]]; then
-	echo "${BLUE}Cloning Alacritty theme repo${RESTORE}"
-	if [[ ! -d "$CONFIG_HOME/alacritty/themes" ]]; then
-		git clone https://github.com/alacritty/alacritty-theme "$CONFIG_HOME/alacritty/themes"
 	fi
 fi
 

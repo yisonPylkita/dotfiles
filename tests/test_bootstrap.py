@@ -74,7 +74,7 @@ class BootstrapTests(unittest.TestCase):
             ".zshenv",
             ".zprofile",
             ".config/zellij/config.kdl",
-            ".config/alacritty/alacritty.toml",
+            ".config/ghostty/config.ghostty",
             "nvim/init.vim",
             ".pi/agent/settings.json",
             ".pi/agent/trust.json",
@@ -444,7 +444,7 @@ class BootstrapTests(unittest.TestCase):
         env = self._environment("Darwin")
         formulas = [package for package in FORMULAS if package != "jq"]
         Path(env["BREW_FORMULAS"]).write_text("\n".join(formulas) + "\n")
-        Path(env["BREW_CASKS"]).write_text("alacritty\nfont-caskaydia-cove-nerd-font\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
         shutil.copytree(self.fixture, self.home / "dotfiles")
         download_dir = self.root / "download"
         download_dir.mkdir()
@@ -457,8 +457,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual((self.home / ".zsh_local").read_text(), "private zsh setting\n")
         self.assertEqual(hook.read_text(), hook_contents)
         self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
-        self.assertTrue((self.home / ".config/alacritty/alacritty.toml").is_symlink())
-        self.assertTrue((self.home / ".config/alacritty/themes").is_dir())
+        self.assertTrue((self.home / ".config/ghostty/config.ghostty").is_symlink())
+        self.assertFalse((self.home / ".config/alacritty").exists())
         self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["ripgrep"])
         self.assertIn("toolchain list", Path(env["RUSTUP_LOG"]).read_text())
         self.assertIn("toolchain install stable", Path(env["RUSTUP_LOG"]).read_text())
@@ -477,7 +477,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("brew install jq", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install zsh", Path(env["CALL_LOG"]).read_text())
         self.assertIn("brew install --cask codex", Path(env["CALL_LOG"]).read_text())
-        self.assertNotIn("brew install --cask alacritty", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("brew install --cask ghostty", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask font-caskaydia-cove-nerd-font", Path(env["CALL_LOG"]).read_text())
 
         self._drift_zshrc()
@@ -536,7 +536,7 @@ class BootstrapTests(unittest.TestCase):
     def test_macos_skips_font_cask_when_font_files_already_exist(self):
         env = self._environment("Darwin")
         Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
-        Path(env["BREW_CASKS"]).write_text("alacritty\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\n")
         fonts = self.home / "Library/Fonts"
         fonts.mkdir(parents=True)
         (fonts / "CaskaydiaCoveNerdFont-Bold.ttf").write_text("font")
@@ -547,7 +547,7 @@ class BootstrapTests(unittest.TestCase):
     def test_macos_skips_codex_cask_when_codex_is_already_on_path(self):
         env = self._environment("Darwin")
         Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
-        Path(env["BREW_CASKS"]).write_text("alacritty\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\n")
         self._write_shim(self.root / "shims", "codex", "exit 0")
         result = self._run(env, "--gui")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -564,7 +564,7 @@ class BootstrapTests(unittest.TestCase):
         first = self._run(env, "--gui")
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
-        self.assertTrue((self.home / ".config/alacritty/themes").is_dir())
+        self.assertFalse((self.home / ".config/alacritty").exists())
         self.assertTrue((self.home / ".fzf/install").is_file())
         self.assertIn("fzf-install", Path(env["CALL_LOG"]).read_text())
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
@@ -592,7 +592,7 @@ class BootstrapTests(unittest.TestCase):
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
         self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 1)
         self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 3)
-        self.assertEqual(sum(line.startswith("git clone ") for line in calls), 2)
+        self.assertEqual(sum(line.startswith("git clone ") for line in calls), 1)
         self.assertEqual(sum(line.startswith("fzf-install") for line in calls), 1)
         self.assertNotIn("apt-get upgrade", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("curl ", Path(env["CALL_LOG"]).read_text())

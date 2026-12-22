@@ -1,5 +1,5 @@
 // Shared Zellij configuration.
-// Keep Zellij inside Alacritty's maximized window. Avoid host-fullscreen
+// Keep Zellij inside Ghostty's maximized window. Avoid host-fullscreen
 // bindings: the macOS menu/status bar and MacBook Pro notch area must remain
 // visible.
 
