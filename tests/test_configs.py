@@ -47,6 +47,9 @@ class ZellijConfigTests(unittest.TestCase):
         self.assertIn('status-bar location="zellij:status-bar"', self.config)
         self.assertIn('session-manager location="zellij:session-manager"', self.config)
 
+    def test_pins_dark_theme_for_always_dark_terminal(self):
+        self.assertIn('explicit_theme_hue "dark"', self.config)
+
 
 if __name__ == "__main__":
     unittest.main()

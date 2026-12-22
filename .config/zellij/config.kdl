@@ -3,6 +3,8 @@
 // bindings: the macOS menu/status bar and MacBook Pro notch area must remain
 // visible.
 
+explicit_theme_hue "dark"
+
 keybinds clear-defaults=true {
     locked {
         bind "Ctrl g" { SwitchToMode "normal"; }
