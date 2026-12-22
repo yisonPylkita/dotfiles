@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Script for setting up a new Unix environment.
-# Supported: Ubuntu 22.04/24.04/26.04 LTS and macOS.
+# Supported: Ubuntu 26.04 LTS and macOS.
 #
 # By default this installs a minimal terminal environment for a server or a
 # fresh machine. Pass --gui to install the full interactive development
@@ -75,7 +75,7 @@ get_system_type() {
 			source /etc/os-release
 		fi
 		case "$ID:$VERSION_ID" in
-			ubuntu:22.04|ubuntu:24.04|ubuntu:26.04)
+			ubuntu:26.04)
 				echo "U${VERSION_ID}"
 				;;
 			*)
@@ -193,20 +193,9 @@ if [[ $SYSTEM_TYPE == U* ]]; then
 			cmake neovim build-essential pkg-config openssl libssl-dev \
 			fzf git-lfs fontconfig python3 python3-venv python3-pip \
 			pipx direnv nodejs npm
-		if [[ "$SYSTEM_TYPE" == "U26.04" ]]; then
-			echo "${BLUE}Ensuring GUI terminal (Ghostty via apt)${RESTORE}"
-			if ! ensure_apt_packages ghostty; then
-				echo "${BLUE}Ghostty is unavailable in apt; skipping.${RESTORE}"
-			fi
-		else
-			echo "${BLUE}Ensuring GUI terminal (Ghostty via snap)${RESTORE}"
-			if ! command -v snap >/dev/null 2>&1; then
-				echo "${BLUE}Snap is unavailable; skipping Ghostty installation.${RESTORE}"
-			elif ! snap list ghostty >/dev/null 2>&1; then
-				if ! sudo snap install ghostty --classic; then
-					echo "${BLUE}Ghostty snap install failed; skipping.${RESTORE}"
-				fi
-			fi
+		echo "${BLUE}Ensuring GUI terminal (Ghostty via apt)${RESTORE}"
+		if ! ensure_apt_packages ghostty; then
+			echo "${BLUE}Ghostty is unavailable in apt; skipping.${RESTORE}"
 		fi
 	fi
 elif [[ $SYSTEM_TYPE == "MacOS" ]]; then

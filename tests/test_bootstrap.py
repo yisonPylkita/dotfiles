@@ -138,13 +138,11 @@ class BootstrapTests(unittest.TestCase):
         cask_state = self.root / "brew-casks"
         apt_state = self.root / "apt-packages"
         apt_index = self.root / "apt-index"
-        snap_state = self.root / "snap-packages"
         npm_state = self.root / "npm-global"
         rustup_default = self.root / "rustup-default"
         formula_state.touch()
         cask_state.touch()
         apt_state.touch()
-        snap_state.touch()
         npm_state.touch()
         rustup_default.touch()
 
@@ -210,24 +208,7 @@ class BootstrapTests(unittest.TestCase):
         self._write_shim(
             shim_dir,
             "lsb_release",
-            'case "$1" in -si) printf "Ubuntu\\n" ;; -sr) printf "%s\\n" "${TEST_UBUNTU_VERSION:-24.04}" ;; esac',
-        )
-        self._write_shim(
-            shim_dir,
-            "snap",
-            'printf "snap %s\\n" "$*" >> "$CALL_LOG"\n'
-            'case "$1" in\n'
-            'list)\n'
-            '  if grep -Fqx "$2" "$SNAP_PACKAGES"; then exit 0; fi\n'
-            '  exit 1\n'
-            '  ;;\n'
-            'install)\n'
-            '  if [ "${FAIL_SNAP_INSTALL:-0}" = 1 ]; then exit 49; fi\n'
-            '  shift\n'
-            '  package=$1\n'
-            '  printf "%s\\n" "$package" >> "$SNAP_PACKAGES"\n'
-            '  ;;\n'
-            'esac',
+            'case "$1" in -si) printf "Ubuntu\\n" ;; -sr) printf "26.04\\n" ;; esac',
         )
         self._write_shim(
             shim_dir,
@@ -406,7 +387,6 @@ class BootstrapTests(unittest.TestCase):
             "SHELL": "/bin/bash",
             "USER": "stale-user-value",
             "TEST_OS": system,
-            "TEST_UBUNTU_VERSION": "24.04",
             "TEST_LOGIN_USER": "bootstrap-user",
             "ZSH_PATH": str(shim_dir / "zsh"),
             "CALL_LOG": str(call_log),
@@ -417,7 +397,6 @@ class BootstrapTests(unittest.TestCase):
             "BREW_CASKS": str(cask_state),
             "APT_PACKAGES": str(apt_state),
             "APT_INDEX_FILE": str(apt_index),
-            "SNAP_PACKAGES": str(snap_state),
             "NPM_GLOBAL_STATE": str(npm_state),
             "NPM_GLOBAL_ROOT": str(self.home / ".local/lib/node_modules"),
             "OPENCODE_MCP_STATE": str(self.root / "opencode-mcp-state"),
@@ -590,10 +569,12 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("fzf-install", Path(env["CALL_LOG"]).read_text())
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
         self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 1)
-        self.assertIn("snap install ghostty --classic", Path(env["CALL_LOG"]).read_text())
-        self.assertNotIn("apt-get install -y alacritty", Path(env["CALL_LOG"]).read_text())
-        self.assertNotIn("apt-get install -y ghostty", Path(env["CALL_LOG"]).read_text())
-        first_install = next(line for line in calls if line.startswith("apt-get install -y "))
+        self.assertIn("apt-get install -y ghostty", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("alacritty", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("snap ", Path(env["CALL_LOG"]).read_text())
+        first_install = next(
+            line for line in calls if line.startswith("apt-get install -y ") and "ghostty" not in line
+        )
         self.assertNotIn(" zsh", first_install)
         self.assertNotIn(" curl", first_install)
         self.assertEqual(
@@ -612,8 +593,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
         self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 1)
-        self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 2)
-        self.assertEqual(sum(line.startswith("snap install ghostty --classic") for line in calls), 1)
+        self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 3)
+        self.assertEqual(sum(line.startswith("apt-get install -y ghostty") for line in calls), 1)
         self.assertEqual(sum(line.startswith("git clone ") for line in calls), 1)
         self.assertEqual(sum(line.startswith("fzf-install") for line in calls), 1)
         self.assertNotIn("apt-get upgrade", Path(env["CALL_LOG"]).read_text())
@@ -622,36 +603,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("ssh-keygen ", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("chsh ", Path(env["CALL_LOG"]).read_text())
         self.assertEqual(hook.read_text(), hook_contents)
-
-    def test_ubuntu_2204_gui_installs_ghostty_from_snap(self):
-        env = self._environment("Linux")
-        env["TEST_UBUNTU_VERSION"] = "22.04"
-        fonts = self.home / ".local/share/fonts"
-        fonts.mkdir(parents=True)
-        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
-        result = self._run(env, "--gui")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        log = Path(env["CALL_LOG"]).read_text()
-        self.assertIn("snap install ghostty --classic", log)
-        self.assertNotIn("alacritty", log)
-        self.assertNotIn("apt-get install -y ghostty", log)
-
-    def test_ubuntu_2604_gui_installs_ghostty_from_apt(self):
-        env = self._environment("Linux")
-        env["TEST_UBUNTU_VERSION"] = "26.04"
-        fonts = self.home / ".local/share/fonts"
-        fonts.mkdir(parents=True)
-        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
-        first = self._run(env, "--gui")
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        log = Path(env["CALL_LOG"]).read_text()
-        self.assertIn("apt-get install -y ghostty", log)
-        self.assertNotIn("snap ", log)
-        self.assertNotIn("alacritty", log)
-        second = self._run(env, "--gui")
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        calls = Path(env["CALL_LOG"]).read_text().splitlines()
-        self.assertEqual(sum(line.startswith("apt-get install -y ghostty") for line in calls), 1)
 
     def test_required_package_install_failure_stops_bootstrap(self):
         env = self._environment("Darwin")
