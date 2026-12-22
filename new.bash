@@ -67,12 +67,12 @@ get_system_type() {
 	elif command -v apt-get &>/dev/null; then
 		ID=''
 		VERSION_ID=''
-		if [[ -r /etc/os-release ]]; then
-			# shellcheck source=/dev/null
-			source /etc/os-release
-		elif command -v lsb_release &>/dev/null; then
+		if command -v lsb_release &>/dev/null; then
 			ID="$(lsb_release -si | tr '[:upper:]' '[:lower:]')"
 			VERSION_ID="$(lsb_release -sr)"
+		elif [[ -r /etc/os-release ]]; then
+			# shellcheck source=/dev/null
+			source /etc/os-release
 		fi
 		case "$ID:$VERSION_ID" in
 			ubuntu:22.04|ubuntu:24.04|ubuntu:26.04)
@@ -193,11 +193,19 @@ if [[ $SYSTEM_TYPE == U* ]]; then
 			cmake neovim build-essential pkg-config openssl libssl-dev \
 			fzf git-lfs fontconfig python3 python3-venv python3-pip \
 			pipx direnv nodejs npm
-		if ! apt_package_installed alacritty; then
-			echo "${BLUE}Ensuring GUI terminal (apt)${RESTORE}"
-			refresh_apt_indexes_if_needed
-			if ! sudo apt-get install -y alacritty; then
-				echo "${BLUE}Alacritty is unavailable; skipping.${RESTORE}"
+		if [[ "$SYSTEM_TYPE" == "U26.04" ]]; then
+			echo "${BLUE}Ensuring GUI terminal (Ghostty via apt)${RESTORE}"
+			if ! ensure_apt_packages ghostty; then
+				echo "${BLUE}Ghostty is unavailable in apt; skipping.${RESTORE}"
+			fi
+		else
+			echo "${BLUE}Ensuring GUI terminal (Ghostty via snap)${RESTORE}"
+			if ! command -v snap >/dev/null 2>&1; then
+				echo "${BLUE}Snap is unavailable; skipping Ghostty installation.${RESTORE}"
+			elif ! snap list ghostty >/dev/null 2>&1; then
+				if ! sudo snap install ghostty --classic; then
+					echo "${BLUE}Ghostty snap install failed; skipping.${RESTORE}"
+				fi
 			fi
 		fi
 	fi

@@ -8,7 +8,9 @@ bash ./new.bash
 
 The setup supports macOS and Ubuntu 22.04, 24.04, and 26.04 LTS, and configures Zsh only. By default it installs a minimal terminal environment: Zsh, Git, curl, jq, tmux, htop, and the shared shell configuration. It does not install developer runtimes, AI tools, browser automation, editors, or GUI applications.
 
-Pass `--gui` to install the full interactive development environment: Node/fnm, Rust, Neovim, fzf, Zellij, Python/uv, the AI CLIs (Codex, Pi, OpenCode), the Chrome DevTools MCP/CLI and skills, Ghostty on macOS (Alacritty on Ubuntu), and the Nerd Font. Both modes repair the links they own and can be rerun safely. After changing the setup or tracked configuration, rerun the matching mode; a clean rerun is the final acceptance check.
+Pass `--gui` to install the full interactive development environment: Node/fnm, Rust, Neovim, fzf, Zellij, Python/uv, the AI CLIs (Codex, Pi, OpenCode), the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. Both modes repair the links they own and can be rerun safely. After changing the setup or tracked configuration, rerun the matching mode; a clean rerun is the final acceptance check.
+
+Ghostty installs from the Homebrew cask on macOS, from the official apt repository on Ubuntu 26.04, and from the classic Snap on Ubuntu 22.04 and 24.04 (whose system GTK/libadwaita are older than Ghostty 1.4 requires).
 
 The full setup installs `cargo-binstall-latest`, which finds the newest crate version that has a prebuilt binary for the current platform before invoking `cargo-binstall`. It also installs `rustup-report`, which shows the disk usage of every installed Rust toolchain and lists additional toolchains for manual review, excluding the stable channel and toolchains marked active or default. The report cannot infer project pins and never removes toolchains. It runs at the end of setup and after each `sau` update.
 
