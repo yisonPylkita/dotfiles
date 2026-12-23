@@ -136,9 +136,6 @@ fi
 export GOPATH="$HOME/go"
 export PATH="$PATH:$GOPATH/bin"
 
-# A per-machine Podman socket, when needed, belongs in ~/.zsh_local.
-command -v podman >/dev/null 2>&1 && alias docker="podman"
-
 export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"
 

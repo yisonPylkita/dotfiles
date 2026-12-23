@@ -92,11 +92,6 @@ if [[ "$full_setup" == true ]]; then
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/index.ts" "$config_home/opencode/plugins/deepseek-pricing/index.ts"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/schedule.mjs" "$config_home/opencode/plugins/deepseek-pricing/schedule.mjs"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/tui.tsx" "$config_home/opencode/plugins/deepseek-pricing/tui.tsx"
-	add_seed "$repo_dir/.pi/agent/settings.json" "$home_dir/.pi/agent/settings.json"
-	add_seed "$repo_dir/.pi/agent/trust.json" "$home_dir/.pi/agent/trust.json"
-	add_seed "$repo_dir/.pi/agent/npm/package.json" "$home_dir/.pi/agent/npm/package.json"
-	add_seed "$repo_dir/.pi/agent/extensions/eko24ive-pi-ask.json" "$home_dir/.pi/agent/extensions/eko24ive-pi-ask.json"
-	add_seed "$repo_dir/.pi/agent/extensions/pi-rtk-optimizer/config.json" "$home_dir/.pi/agent/extensions/pi-rtk-optimizer/config.json"
 	add_seed "$repo_dir/.config/cd4a/config.json" "$config_home/cd4a/config.json"
 fi
 

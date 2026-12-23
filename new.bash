@@ -205,7 +205,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	if [[ "$GUI_SETUP" == true ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
-			neovim fzf podman git-lfs python node fnm direnv uv \
+			neovim fzf git-lfs python node fnm direnv uv \
 			cargo-binstall opencode
 		if ! command -v codex >/dev/null 2>&1; then
 			ensure_brew_cask codex
@@ -256,7 +256,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 			npm install --global "$1"
 		fi
 	}
-	ensure_npm_global @earendil-works/pi-coding-agent
 	if [[ $SYSTEM_TYPE == U* ]]; then
 		ensure_npm_global @openai/codex
 	fi
@@ -352,12 +351,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 	if [[ -x "$HOME/.local/bin/rustup-report" ]]; then
 		echo "${BLUE}Rust toolchain disk usage${RESTORE}"
 		"$HOME/.local/bin/rustup-report"
-	fi
-
-	# Install pi extension dependencies silently (npm resolves through the
-	# system Node, or fnm when the system Node was too old)
-	if ! (cd "$HOME/.pi/agent/npm" && npm list --depth=0 >/dev/null 2>&1); then
-		(cd "$HOME/.pi/agent/npm" && npm install --ignore-scripts >/dev/null)
 	fi
 fi
 

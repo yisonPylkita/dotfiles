@@ -6,11 +6,10 @@
 
 # --- Secrets ---------------------------------------------------------------
 # Keep only keys needed by interactive shell commands here.
-# Tool-specific credentials (Codex, Pi, GitHub, OpenCode) belong in their
+# Tool-specific credentials (Codex, GitHub, OpenCode) belong in their
 # own credential stores; do not duplicate them here unless a shell command
 # genuinely needs the environment variable.
 
 # export OPENROUTER_API_KEY='...'
 
 # --- Machine-specific settings --------------------------------------------
-# export DOCKER_HOST='unix:///path/to/podman.sock'

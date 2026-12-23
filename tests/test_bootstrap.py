@@ -14,7 +14,6 @@ FORMULAS = [
     "neovim",
     "jq",
     "fzf",
-    "podman",
     "git-lfs",
     "htop",
     "python",
@@ -76,11 +75,6 @@ class BootstrapTests(unittest.TestCase):
             ".config/zellij/config.kdl",
             ".config/ghostty/config.ghostty",
             "nvim/init.vim",
-            ".pi/agent/settings.json",
-            ".pi/agent/trust.json",
-            ".pi/agent/npm/package.json",
-            ".pi/agent/extensions/eko24ive-pi-ask.json",
-            ".pi/agent/extensions/pi-rtk-optimizer/config.json",
             "bin/dotfiles-rust-update",
             "bin/dotfiles-ai-build",
             "bin/zellij-fork",
@@ -501,7 +495,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("chsh ", Path(env["CALL_LOG"]).read_text())
         self.assertEqual(
             Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
-            ["@earendil-works/pi-coding-agent", "chrome-devtools-mcp@latest"],
+            ["chrome-devtools-mcp@latest"],
         )
         self.assertTrue((self.home / ".config/opencode/AGENTS.md").is_symlink())
         self.assertTrue(
@@ -580,7 +574,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(
             Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
             [
-                "@earendil-works/pi-coding-agent",
                 "@openai/codex",
                 "chrome-devtools-mcp@latest",
             ],

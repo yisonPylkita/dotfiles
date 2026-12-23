@@ -11,7 +11,5 @@ __pycache__/
 !.env.example
 *.pem
 *.key
-.pi/**/auth.json
-.pi/**/sessions/
 .codex/
 *.bak

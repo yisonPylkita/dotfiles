@@ -97,17 +97,6 @@ class SetupConfigTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"")
 
         seed_files = [
-            (self.home / ".pi/agent/settings.json", ROOT / ".pi/agent/settings.json"),
-            (self.home / ".pi/agent/trust.json", ROOT / ".pi/agent/trust.json"),
-            (self.home / ".pi/agent/npm/package.json", ROOT / ".pi/agent/npm/package.json"),
-            (
-                self.home / ".pi/agent/extensions/eko24ive-pi-ask.json",
-                ROOT / ".pi/agent/extensions/eko24ive-pi-ask.json",
-            ),
-            (
-                self.home / ".pi/agent/extensions/pi-rtk-optimizer/config.json",
-                ROOT / ".pi/agent/extensions/pi-rtk-optimizer/config.json",
-            ),
             (self.home / ".config/cd4a/config.json", ROOT / ".config/cd4a/config.json"),
         ]
         for destination, source in seed_files:
@@ -216,20 +205,12 @@ class SetupConfigTests(unittest.TestCase):
         self.assertTrue((zsh_dir / ".zshrc").is_symlink())
         self.assertTrue((config_home / "zellij/config.kdl").is_symlink())
 
-    def test_existing_local_and_pi_files_are_preserved(self):
+    def test_existing_local_files_are_preserved(self):
         local = self.home / ".zsh_local"
         local.write_text("keep me\n")
-        settings = self.home / ".pi/agent/settings.json"
-        settings.parent.mkdir(parents=True)
-        settings.write_text('{"mine":true}\n')
-        trust = self.home / ".pi/agent/trust.json"
-        trust.symlink_to(self.root / "dangling trust")
 
         self.run_helper("--gui")
         self.assertEqual(local.read_text(), "keep me\n")
-        self.assertEqual(settings.read_text(), '{"mine":true}\n')
-        self.assertTrue(trust.is_symlink())
-        self.assertEqual(os.readlink(trust), str(self.root / "dangling trust"))
 
     def test_directory_target_is_refused_before_any_change(self):
         original = self.home / ".zshrc"

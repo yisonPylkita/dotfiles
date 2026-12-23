@@ -8,7 +8,7 @@ bash ./new.bash
 
 The setup supports macOS and Ubuntu 26.04 LTS, and configures Zsh only. By default it installs a minimal terminal environment: Zsh, Git, curl, jq, tmux, htop, and the shared shell configuration. It does not install developer runtimes, AI tools, browser automation, editors, or GUI applications.
 
-Pass `--gui` to install the full interactive development environment: Node/fnm, Rust, Neovim, fzf, Zellij, Python/uv, the AI CLIs (Codex, Pi, OpenCode), the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. Both modes repair the links they own and can be rerun safely. After changing the setup or tracked configuration, rerun the matching mode; a clean rerun is the final acceptance check.
+Pass `--gui` to install the full interactive development environment: Node/fnm, Rust, Neovim, fzf, Zellij, Python/uv, the AI CLIs (Codex, OpenCode), the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. Both modes repair the links they own and can be rerun safely. After changing the setup or tracked configuration, rerun the matching mode; a clean rerun is the final acceptance check.
 
 Ghostty installs from the Homebrew cask on macOS and from the official apt repository on Ubuntu 26.04.
 
@@ -59,7 +59,7 @@ Managed files are linked individually to this checkout, so unrelated files in co
 
 A conflicting file or file symlink is moved into a private, timestamped backup under `~/.local/state/dotfiles` or `$XDG_STATE_HOME/dotfiles`; directory targets are refused. `manifest.tsv` records the original path, backup path, and original permission mode. Paths under `originals/` mirror their original locations. To restore an entry, remove its installed symlink, move the backup to its original path, and apply its recorded mode with `chmod` when present. Existing private overrides are copied into `private/`. Failed setup rolls back its changes; if restoration also fails, the backup is retained and its path is printed. Links to repository files that setup no longer provides are pruned on the next run. The current set is tracked in `~/.local/state/dotfiles/managed-links.tsv` or `$XDG_STATE_HOME/dotfiles/managed-links.tsv`.
 
-The setup creates empty private `~/.zsh_local` and `~/.zshenv_local` files and `~/.config/dotfiles/setup.local.bash` when they are missing. It sources the hook after shared installs on every run. With `--gui`, Pi JSON settings are copied as private files only when absent, so applications can update them without writing into this checkout.
+The setup creates empty private `~/.zsh_local` and `~/.zshenv_local` files and `~/.config/dotfiles/setup.local.bash` when they are missing. It sources the hook after shared installs on every run.
 
 Keep shared preferences in the tracked configuration. Put laptop-specific commands, work aliases, credentials, and optional tool paths in the ignored local files:
 
