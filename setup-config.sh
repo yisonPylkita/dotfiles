@@ -92,6 +92,9 @@ if [[ "$full_setup" == true ]]; then
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/index.ts" "$config_home/opencode/plugins/deepseek-pricing/index.ts"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/schedule.mjs" "$config_home/opencode/plugins/deepseek-pricing/schedule.mjs"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/tui.tsx" "$config_home/opencode/plugins/deepseek-pricing/tui.tsx"
+	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$config_home/opencode/skills/system-audit/SKILL.md"
+	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$home_dir/.claude/skills/system-audit/SKILL.md"
+	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$home_dir/.agents/skills/system-audit/SKILL.md"
 	add_seed "$repo_dir/.config/cd4a/config.json" "$config_home/cd4a/config.json"
 fi
 
@@ -162,7 +165,6 @@ if [[ "$full_setup" == true ]]; then
 		exit 1
 	fi
 	add_link "$ai_generated_file" "$home_dir/.claude/CLAUDE.md"
-	add_link "$ai_generated_file" "$home_dir/.codex/AGENTS.md"
 	add_link "$ai_generated_file" "$config_home/opencode/AGENTS.md"
 fi
 

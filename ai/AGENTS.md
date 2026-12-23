@@ -1,11 +1,11 @@
 # Personal AI working agreements
 
-Shared by Codex, Claude Code, and OpenCode. Generic rules live in
+Shared by Claude Code and OpenCode. Generic rules live in
 `~/dotfiles/ai/AGENTS.md`; machine-specific rules live in
 `~/.config/ai/AGENTS.local.md`. `dotfiles-ai-build` combines them into
-`~/.config/ai/AGENTS.md`, which `~/.codex/AGENTS.md`,
-`~/.claude/CLAUDE.md`, and `~/.config/opencode/AGENTS.md` link to. Edit the
-sources, not the generated file.
+`~/.config/ai/AGENTS.md`, which `~/.claude/CLAUDE.md` and
+`~/.config/opencode/AGENTS.md` link to. Edit the sources, not the generated
+file.
 
 ## Applying dotfiles changes
 
@@ -45,7 +45,8 @@ a subagent added before reporting its work as complete.
 
 On a machine with the interactive `--gui` setup, use the official Chrome
 DevTools MCP server for web development, browser debugging, testing, and
-automation. That setup registers it for OpenCode and Codex and connects it to a
+automation. That setup registers it for OpenCode and, when installed, Codex,
+and connects it to a
 dedicated, visible, persistent agent Chrome profile per repository/workspace
 over loopback through `~/dotfiles/bin/ai-chrome`, so no per-connection Chrome
 approval prompt is needed. Each repository gets its own isolated Chrome

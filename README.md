@@ -8,7 +8,7 @@ bash ./new.bash
 
 The setup supports macOS and Ubuntu 26.04 LTS, and configures Zsh only. By default it installs a minimal terminal environment: Zsh, Git, curl, jq, tmux, htop, and the shared shell configuration. It does not install developer runtimes, AI tools, browser automation, editors, or GUI applications.
 
-Pass `--gui` to install the full interactive development environment: Node/fnm, Rust, Neovim, fzf, Zellij, Python/uv, the AI CLIs (Codex, OpenCode), the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. Both modes repair the links they own and can be rerun safely. After changing the setup or tracked configuration, rerun the matching mode; a clean rerun is the final acceptance check.
+Pass `--gui` to install the full interactive development environment: Node/fnm, Rust, Neovim, fzf, Zellij, Python/uv, the OpenCode AI CLI, the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. Both modes repair the links they own and can be rerun safely. After changing the setup or tracked configuration, rerun the matching mode; a clean rerun is the final acceptance check.
 
 Ghostty installs from the Homebrew cask on macOS and from the official apt repository on Ubuntu 26.04.
 
@@ -29,8 +29,8 @@ in the local Codex database. It does nothing if the ID is missing or ambiguous.
 ## Agent Chrome and OpenCode
 
 The interactive `--gui` setup installs Chrome DevTools MCP and its CLI,
-registers the browser wrapper for OpenCode and Codex, and installs the
-OpenCode skills and `/web-debug` command. The wrapper gives each checkout a
+registers the browser wrapper for OpenCode (and Codex when installed), and
+installs the OpenCode skills and `/web-debug` command. The wrapper gives each checkout a
 persistent Chrome profile so agents can reuse logins without connecting to
 personal Chrome. Browser startup waits until a task needs it.
 
@@ -71,6 +71,15 @@ Keep shared preferences in the tracked configuration. Put laptop-specific comman
 
 Existing local files are never overwritten. Do not put secrets into the tracked configuration. `.zsh_local.example` shows the intended separation.
 
-AI agent instructions follow the same split. The tracked `ai/AGENTS.md` holds the generic rules, and an optional, untracked `~/.config/ai/AGENTS.local.md` (or `$XDG_CONFIG_HOME/ai/AGENTS.local.md`) holds laptop-specific ones. With `--gui`, `dotfiles-ai-build` concatenates them into a read-only `~/.config/ai/AGENTS.md`, which `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.config/opencode/AGENTS.md` link to. Rerun it after editing either source file.
+AI agent instructions follow the same split. The tracked `ai/AGENTS.md` holds the generic rules, and an optional, untracked `~/.config/ai/AGENTS.local.md` (or `$XDG_CONFIG_HOME/ai/AGENTS.local.md`) holds laptop-specific ones. With `--gui`, `dotfiles-ai-build` concatenates them into a read-only `~/.config/ai/AGENTS.md`, which `~/.claude/CLAUDE.md` and `~/.config/opencode/AGENTS.md` link to. Rerun it after editing either source file.
+
+## System audit skill
+
+The read-only `system-audit` skill lives at `ai/skills/system-audit/SKILL.md`.
+GUI setup links the same file into `~/.config/opencode/skills/system-audit/`,
+`~/.claude/skills/system-audit/`, and `~/.agents/skills/system-audit/` so
+OpenCode, Claude Code, and Codex can all discover it. It only inspects the
+machine and reports leftovers, caches, unused installs, and follow-ups; it
+never removes or changes anything.
 
 `sau` updates OS packages, the stable Rust channel, and the shared Rust CLI tools. Nightly, beta, and numbered project toolchains need manual management; check project pins before changing them. Its Rust update and report steps use `~/.cargo` and `~/.rustup` from the home directory, so project Cargo settings cannot redirect system-wide updates. `cargo-binstall-latest` selects the newest release with a prebuilt binary instead of compiling these tools locally. It prefers Homebrew's `cargo-binstall` when installed and invokes the binary directly, avoiding stale copies in `~/.cargo/bin` and unnecessary Rust toolchain activation.

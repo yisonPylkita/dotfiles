@@ -82,6 +82,7 @@ class BootstrapTests(unittest.TestCase):
             "bin/ai-chrome",
             "bin/rustup-report",
             "ai/AGENTS.md",
+            "ai/skills/system-audit/SKILL.md",
             ".config/cd4a/config.json",
             "opencode/commands/web-debug.md",
             "opencode/plugins/deepseek-pricing/index.ts",
@@ -470,7 +471,7 @@ class BootstrapTests(unittest.TestCase):
         )
         self.assertIn("brew install jq", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install zsh", Path(env["CALL_LOG"]).read_text())
-        self.assertIn("brew install --cask codex", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("brew install --cask codex", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask ghostty", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask font-caskaydia-cove-nerd-font", Path(env["CALL_LOG"]).read_text())
 
@@ -485,7 +486,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(backed_up.read_text(), "local drift\n")
         self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["ripgrep"])
         self.assertEqual(Path(env["RUSTUP_LOG"]).read_text().count("toolchain install stable"), 1)
-        self.assertEqual(Path(env["CALL_LOG"]).read_text().count("brew install "), 2)
+        self.assertEqual(Path(env["CALL_LOG"]).read_text().count("brew install "), 1)
         self.assertNotIn("brew update", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew upgrade", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("apt-get upgrade", Path(env["CALL_LOG"]).read_text())
@@ -538,15 +539,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("font-caskaydia-cove-nerd-font", Path(env["CALL_LOG"]).read_text())
 
-    def test_macos_skips_codex_cask_when_codex_is_already_on_path(self):
-        env = self._environment("Darwin")
-        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
-        Path(env["BREW_CASKS"]).write_text("ghostty\n")
-        self._write_shim(self.root / "shims", "codex", "exit 0")
-        result = self._run(env, "--gui")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("--cask codex", Path(env["CALL_LOG"]).read_text())
-
     def test_ubuntu_gui_installs_only_missing_packages_and_reruns_safely(self):
         env = self._environment("Linux")
         Path(env["APT_PACKAGES"]).write_text("zsh\ncurl\ngit\n")
@@ -574,7 +566,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(
             Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
             [
-                "@openai/codex",
                 "chrome-devtools-mcp@latest",
             ],
         )

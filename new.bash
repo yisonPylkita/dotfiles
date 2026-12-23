@@ -207,9 +207,6 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 		ensure_brew_formulas \
 			neovim fzf git-lfs python node fnm direnv uv \
 			cargo-binstall opencode
-		if ! command -v codex >/dev/null 2>&1; then
-			ensure_brew_cask codex
-		fi
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
 	fi
@@ -256,9 +253,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 			npm install --global "$1"
 		fi
 	}
-	if [[ $SYSTEM_TYPE == U* ]]; then
-		ensure_npm_global @openai/codex
-	fi
 	if [[ $SYSTEM_TYPE == U* ]] && ! command -v opencode >/dev/null 2>&1; then
 		ensure_npm_global @opencode/cli
 	fi

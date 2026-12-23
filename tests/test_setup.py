@@ -64,8 +64,11 @@ class SetupConfigTests(unittest.TestCase):
         links[self.home / ".local/bin/dotfiles-ai-build"] = ROOT / "bin/dotfiles-ai-build"
         generated = self.home.resolve() / ".config/ai/AGENTS.md"
         links[self.home / ".claude/CLAUDE.md"] = generated
-        links[self.home / ".codex/AGENTS.md"] = generated
         links[self.home / ".config/opencode/AGENTS.md"] = generated
+        skill = ROOT / "ai/skills/system-audit/SKILL.md"
+        links[self.home / ".config/opencode/skills/system-audit/SKILL.md"] = skill
+        links[self.home / ".claude/skills/system-audit/SKILL.md"] = skill
+        links[self.home / ".agents/skills/system-audit/SKILL.md"] = skill
         links[self.home / ".config/opencode/commands/web-debug.md"] = (
             ROOT / "opencode/commands/web-debug.md"
         )
@@ -296,7 +299,6 @@ class SetupConfigTests(unittest.TestCase):
         )
         self.assertTrue(claude.is_symlink())
         self.assertEqual(os.readlink(claude), str(generated.resolve()))
-        self.assertTrue((self.home / ".codex/AGENTS.md").is_symlink())
         backup_dir = Path(result.stdout.split("Backups stored under ", 1)[1].strip())
         preserved = backup_dir / "originals" / str(self.home.resolve() / ".claude/CLAUDE.md").lstrip("/")
         self.assertEqual(preserved.read_bytes(), b"old claude\n")
