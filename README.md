@@ -27,7 +27,7 @@ Setup links tracked files individually and backs up any displaced files under `$
 
 ## Mise and daily commands
 
-Managed CLI tools are declared in `.config/mise/conf.d/00-dotfiles.toml` and installed through Mise. Edit that fragment and rerun setup to add a tool.
+Managed CLI tools are declared in `.config/mise/conf.d/00-dotfiles.toml` and installed through Mise. Edit that fragment and rerun setup to add a tool. The installed fragment must be a symlink to this checkout's tracked file; setup refuses to replace an unrelated fragment.
 
 | Command | Behavior |
 | --- | --- |
@@ -35,12 +35,16 @@ Managed CLI tools are declared in `.config/mise/conf.d/00-dotfiles.toml` and ins
 | `update_tools --dry-run` | Show what would change. |
 | `update_rust` | Update the stable rustup toolchain. |
 | `rustup-report` | Show installed Rust toolchain disk usage. |
-| `sau` | OS update, then stable Rust update, then CLI update. |
+| `sau` | OS update, then on full installations stable Rust and CLI updates. |
 
-The helpers live in `~/.local/bin/` and are linked by `--gui` setup. `dotfiles-cli-update` and `dotfiles-rustup-update` can also be called directly. Updates run only when invoked.
+The helpers live in `~/.local/bin/` and are linked by `--gui` setup. On a minimal installation `sau` performs only the OS update; direct update commands report that the missing helper requires full setup. On a full installation `sau` stops on the first failure and propagates its status. Updates run only when invoked.
 
 ## Browser tools
 
-Agent Chrome tooling lives in its own repository at `~/ai-chrome`. `new.bash --gui` clones it when missing and runs `bash ~/ai-chrome/setup.sh`, which installs and registers the Chrome DevTools MCP server and skills. See `~/ai-chrome/README.md` and `~/ai-chrome/BROWSER.md`.
+Agent Chrome tooling lives in its own repository at `~/ai-chrome`. `new.bash --gui` requires a clean `main` checkout with the expected `yisonPylkita/ai-chrome` origin, fast-forwards it when behind, and stops setup for manual resolution of local changes, local commits, divergent history, other branches, or Git errors. After provisioning and OpenCode setup it runs `bash ~/ai-chrome/setup.sh`, which installs and registers the Chrome DevTools MCP server and skills. Minimal setup and `update_tools` do not touch `~/ai-chrome`. See `~/ai-chrome/README.md` and `~/ai-chrome/BROWSER.md`.
+
+## Validation
+
+GitHub Actions runs lightweight ShellCheck, shell syntax, and JavaScript syntax checks. Secret scanning stays enabled. There is no committed test suite.
 
 The OpenCode `deepseek-pricing` plugin adds a DeepSeek pricing badge to prompt footers. Its holiday schedule lives in `opencode/plugins/deepseek-pricing/schedule.mjs`.

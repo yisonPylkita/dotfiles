@@ -88,11 +88,24 @@ if [[ -z "${EDITOR:-}" ]]; then
 	export EDITOR="$(get_preferred_editor)"
 fi
 
+_dotfiles_helper_present() {
+	local helper="$HOME/.local/bin/$1"
+	[[ -e "$helper" || -L "$helper" ]]
+}
+
 update_rust() {
+	if ! _dotfiles_helper_present dotfiles-rustup-update; then
+		printf 'Error: %s is not installed. Run full setup first.\n' "$HOME/.local/bin/dotfiles-rustup-update" >&2
+		return 1
+	fi
 	"$HOME/.local/bin/dotfiles-rustup-update"
 }
 
 update_tools() {
+	if ! _dotfiles_helper_present dotfiles-cli-update; then
+		printf 'Error: %s is not installed. Run full setup first.\n' "$HOME/.local/bin/dotfiles-cli-update" >&2
+		return 1
+	fi
 	"$HOME/.local/bin/dotfiles-cli-update" "$@"
 }
 
@@ -124,6 +137,9 @@ alias grbi='git rebase -i'
 alias gcl='git clean -fdx'
 sau() {
 	update_system || return $?
+	if ! _dotfiles_helper_present dotfiles-rustup-update && ! _dotfiles_helper_present dotfiles-cli-update; then
+		return 0
+	fi
 	update_rust || return $?
 	update_tools
 }

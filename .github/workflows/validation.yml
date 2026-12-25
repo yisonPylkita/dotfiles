@@ -1,0 +1,25 @@
+name: Validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shellcheck and zsh
+        run: sudo apt-get update && sudo apt-get install -y shellcheck zsh
+      - name: ShellCheck
+        run: shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/rustup-report
+      - name: Bash syntax
+        run: bash -n new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/rustup-report
+      - name: Zsh syntax
+        run: zsh -n .zshrc .zshenv .zprofile
+      - name: JavaScript syntax
+        run: node --check opencode/plugins/deepseek-pricing/schedule.mjs

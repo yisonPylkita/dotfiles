@@ -77,6 +77,15 @@ if [[ "$full_setup" == true ]]; then
 	ai_generated_file="$config_home/ai/AGENTS.md"
 	add_link "$ai_generated_file" "$home_dir/.claude/CLAUDE.md"
 	add_link "$ai_generated_file" "$config_home/opencode/AGENTS.md"
+
+	mise_fragment_source="$repo_dir/.config/mise/conf.d/00-dotfiles.toml"
+	mise_fragment_target="$mise_config_dir/conf.d/00-dotfiles.toml"
+	if [[ -e "$mise_fragment_target" || -L "$mise_fragment_target" ]]; then
+		if [[ ! -L "$mise_fragment_target" || ! "$mise_fragment_target" -ef "$mise_fragment_source" ]]; then
+			printf 'Error: refusing to replace unrelated Mise configuration fragment: %s\nMove or remove it, then rerun setup-config.sh --gui.\n' "$mise_fragment_target" >&2
+			exit 1
+		fi
+	fi
 fi
 
 backup_root="$state_home/dotfiles/backups"
@@ -101,7 +110,7 @@ link_file() {
 		printf 'Error: missing repository file: %s\n' "$source" >&2
 		exit 1
 	fi
-	if [[ -L "$target" && "$(readlink "$target")" == "$source" ]]; then
+	if [[ -L "$target" && "$target" -ef "$source" ]]; then
 		return
 	fi
 	if [[ -e "$target" || -L "$target" ]]; then
