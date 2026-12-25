@@ -264,6 +264,14 @@ assert_link_target "$full_home/.local/bin/dotfiles-cli-install" "$checkout/bin/d
 assert_link_target "$full_home/.local/bin/dotfiles-cli-update" "$checkout/bin/dotfiles-cli-update"
 assert_link_target "$full_home/.local/bin/dotfiles-rustup-update" "$checkout/bin/dotfiles-rustup-update"
 assert_link_target "$full_config/mise/conf.d/00-dotfiles.toml" "$checkout/.config/mise/conf.d/00-dotfiles.toml"
+backup_count_before="$(find "$full_state/dotfiles" -maxdepth 1 -type d -name 'dotfiles-setup-*' | wc -l | tr -d ' ')"
+run_full_log full-setup-config-second bash "$checkout/setup-config.sh" --gui
+[[ "$(find "$full_state/dotfiles" -maxdepth 1 -type d -name 'dotfiles-setup-*' | wc -l | tr -d ' ')" == "$backup_count_before" ]] || live_fail "second setup created an unexpected backup directory"
+assert_link_target "$full_home/.zshrc" "$checkout/.zshrc"
+assert_link_target "$full_config/mise/conf.d/00-dotfiles.toml" "$checkout/.config/mise/conf.d/00-dotfiles.toml"
+if grep -q 'Backups stored under' "$evidence_dir/full-setup-config-second.log"; then
+	live_fail "second setup unexpectedly reported new backups"
+fi
 
 live_section "Real Mise provisioning of six native macOS ARM64 tools"
 install_start="$(now_ms)"
@@ -295,7 +303,7 @@ write_ls_tsv
 [[ "$(wc -l < "$ls_file" | tr -d ' ')" == "6" ]] || live_fail "expected six active installed Mise tools"
 : > "$evidence_dir/full-tools-paths.log"
 : > "$evidence_dir/full-tools-versions.log"
-while IFS=$'\t' read -r key version install_path command; do
+while IFS=$'\t' read -r key version _ command; do
 	which_path="$(run_full "$mise_bin" -C "$scratch" which --tool "$key@$version" "$command")"
 	resolved="$(resolve_path "$which_path")"
 	case "$resolved" in
@@ -323,7 +331,7 @@ live_assert_eq "$(run_full "$mise_bin" -C "$scratch" settings get minimum_releas
 six_snapshot() {
 	local out="$1"
 	write_ls_tsv
-	while IFS=$'\t' read -r key version install_path command; do
+	while IFS=$'\t' read -r key version _ command; do
 		local which_path resolved hash mtime
 		which_path="$(run_full "$mise_bin" -C "$scratch" which --tool "$key@$version" "$command")"
 		resolved="$(resolve_path "$which_path")"
@@ -352,57 +360,20 @@ six_snapshot "$evidence_dir/six-after-repeat.tsv"
 diff -u "$evidence_dir/six-before-repeat.tsv" "$evidence_dir/six-after-repeat.tsv" || live_fail "repeat install changed managed binaries"
 mise_cache_snapshot > "$evidence_dir/mise-cache-after-repeat.tsv"
 diff -u "$evidence_dir/mise-cache-before-repeat.tsv" "$evidence_dir/mise-cache-after-repeat.tsv" || live_fail "repeat install changed Mise download cache"
-if grep -q 'Repairing incomplete Mise installation' "$evidence_dir/install-second.log"; then
-	live_fail "repeat install unexpectedly repaired a healthy tool"
-fi
 if grep -Eq 'installed [1-9][0-9]* tools?|downloading' "$evidence_dir/install-second.log"; then
 	live_fail "repeat install unexpectedly downloaded or installed tools"
 fi
 
-live_section "Missing shim and broken binary repair"
+live_section "Missing shim is rebuilt by normal reshim without replacing tools"
 rm -f "$live_mise_data/shims/zellij"
-run_full_log repair-shim bash "$checkout/bin/dotfiles-cli-install"
-[[ -L "$live_mise_data/shims/zellij" ]] || live_fail "missing shim was not repaired"
-if grep -q 'Repairing incomplete Mise installation' "$evidence_dir/repair-shim.log"; then
-	live_fail "missing shim repair reinstalled a tool"
+run_full_log shim-rebuild bash "$checkout/bin/dotfiles-cli-install"
+[[ -L "$live_mise_data/shims/zellij" ]] || live_fail "missing shim was not rebuilt by reshim"
+live_assert_eq "$(resolve_path "$live_mise_data/shims/zellij")" "$(resolve_path "$mise_bin")" "rebuilt shim target"
+if grep -Eq 'installed [1-9][0-9]* tools?|downloading' "$evidence_dir/shim-rebuild.log"; then
+	live_fail "shim rebuild unexpectedly downloaded or installed tools"
 fi
-six_snapshot "$evidence_dir/six-after-shim-repair.tsv"
-diff -u "$evidence_dir/six-before-repeat.tsv" "$evidence_dir/six-after-shim-repair.tsv" || live_fail "shim repair changed managed binaries"
-
-gitui_path="$(run_full "$mise_bin" -C "$scratch" which gitui)"
-gitui_resolved="$(resolve_path "$gitui_path")"
-rm -f "$gitui_resolved"
-other_before=""
-while IFS=$'\t' read -r key version install_path command; do
-	[[ "$command" == "gitui" ]] && continue
-	local_which="$(run_full "$mise_bin" -C "$scratch" which --tool "$key@$version" "$command")"
-	local_resolved="$(resolve_path "$local_which")"
-	other_before="${other_before}${command}	$(shasum -a 256 "$local_resolved" | awk '{print $1}')	$(stat -f '%m' "$local_resolved")"$'\n'
-done < "$ls_file"
-repair_start="$(now_ms)"
-run_full_log repair-binary bash "$checkout/bin/dotfiles-cli-install"
-repair_end="$(now_ms)"
-printf 'repair_ms=%s\n' "$((repair_end - repair_start))" >> "$evidence_dir/install-timings.log"
-grep -q 'Repairing incomplete Mise installation: aqua:gitui-org/gitui' "$evidence_dir/repair-binary.log" || \
-	live_fail "broken binary repair was not reported"
-gitui_repaired="$(resolve_path "$(run_full "$mise_bin" -C "$scratch" which gitui)")"
-[[ -x "$gitui_repaired" ]] || live_fail "missing binary was not repaired"
-gitui_file="$(file "$gitui_repaired")"
-case "$gitui_file" in
-	*arm64*) ;;
-	*) live_fail "repaired gitui is not native ARM64: $gitui_file" ;;
-esac
-other_after=""
-while IFS=$'\t' read -r key version install_path command; do
-	[[ -n "$install_path" ]] || true
-	[[ "$command" == "gitui" ]] && continue
-	local_which="$(run_full "$mise_bin" -C "$scratch" which --tool "$key@$version" "$command")"
-	local_resolved="$(resolve_path "$local_which")"
-	other_after="${other_after}${command}	$(shasum -a 256 "$local_resolved" | awk '{print $1}')	$(stat -f '%m' "$local_resolved")"$'\n'
-done < "$ls_file"
-live_assert_eq "$other_after" "$other_before" "healthy tools changed by repair"
-repair_leftover="$(find "$live_mise_data/installs" -maxdepth 3 -name '.dotfiles-repair-*' -print -quit 2>/dev/null || true)"
-[[ -z "$repair_leftover" ]] || live_fail "repair left temporary directories behind: $repair_leftover"
+six_snapshot "$evidence_dir/six-after-shim-rebuild.tsv"
+diff -u "$evidence_dir/six-before-repeat.tsv" "$evidence_dir/six-after-shim-rebuild.tsv" || live_fail "shim rebuild changed managed binaries"
 
 live_section "Interactive shell, Starship initialization, PATH order and rustup proxies"
 full_login_cmd='
@@ -575,8 +546,8 @@ run_update_tools_live() {
 	end="$(now_ms)"
 	printf '%s_ms=%s\n' "$label" "$((end - start))" >> "$evidence_dir/update-tools-timings.log"
 	grep -q 'All tools are up to date' "$evidence_dir/$label.log" || live_fail "$label did not report up-to-date tools"
-	if grep -Eq 'downloading|installed [1-9][0-9]* tools?|Upgraded [1-9]|Repairing incomplete Mise installation' "$evidence_dir/$label.log"; then
-		live_fail "$label performed a download, install, upgrade or repair"
+	if grep -Eq 'downloading|installed [1-9][0-9]* tools?|Upgraded [1-9]' "$evidence_dir/$label.log"; then
+		live_fail "$label performed a download, install or upgrade"
 	fi
 }
 run_update_tools_live update-tools-run1
@@ -592,9 +563,6 @@ diff -u "$evidence_dir/mise-cache-after-update-tools-run1.tsv" "$evidence_dir/mi
 installs_snapshot > "$evidence_dir/installs-after-update-tools.tsv"
 diff -u "$evidence_dir/installs-before-update-tools.tsv" "$evidence_dir/installs-after-update-tools.tsv" || live_fail "update_tools changed Mise installs"
 live_assert_eq "$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")" "$installed_project_hash" "project pin file changed by update_tools"
-update_repair_leftover="$(find "$live_mise_data/installs" -maxdepth 3 -name '.dotfiles-repair-*' -print -quit 2>/dev/null || true)"
-[[ -z "$update_repair_leftover" ]] || live_fail "fast update path staged repair artifacts: $update_repair_leftover"
-
 live_section "Isolated single-tool upgrade fixture"
 fixture="$tmp_root/upgrade-fixture"
 mkdir -p "$fixture/repo/bin" "$fixture/repo/.config/mise/conf.d" "$fixture/config/mise/conf.d" "$fixture/data" "$fixture/cache" "$fixture/home" "$fixture/scratch" "$fixture/state"
@@ -648,7 +616,7 @@ PY
 fixture_snapshot() {
 	local out="$1"
 	refresh_fixture_ls
-	while IFS=$'\t' read -r key version install_path command; do
+	while IFS=$'\t' read -r key version _ command; do
 		local which_path resolved hash mtime
 		which_path="$(env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture/scratch" which --tool "$key@$version" "$command")"
 		resolved="$(resolve_path "$which_path")"
@@ -664,6 +632,12 @@ if ! env -i "${fixture_env[@]}" bash "$fixture/repo/bin/dotfiles-cli-install" > 
 fi
 fixture_snapshot "$evidence_dir/fixture-before-upgrade.tsv"
 fixture_install_end="$(now_ms)"
+fixture_project="$fixture/home/project-pinned"
+mkdir -p "$fixture_project"
+printf '[tools]\n"aqua:sharkdp/bat" = "0.25.0"\n' > "$fixture_project/mise.toml"
+env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture_project" trust >/dev/null 2>&1 || true
+env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture_project" install > "$evidence_dir/fixture-project-install.log" 2>&1
+fixture_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$fixture_project/mise.toml")"
 global_bat_line="$(grep '^bat	' "$evidence_dir/six-before-update-tools.tsv" || true)"
 [[ -n "$global_bat_line" ]] || live_fail "missing main bat snapshot"
 global_bat_version="$(printf '%s\n' "$global_bat_line" | cut -f2)"
@@ -684,87 +658,32 @@ live_assert_eq "$(printf '%s\n' "$fixture_bat_line" | cut -f2)" "$global_bat_ver
 live_assert_eq "$(printf '%s\n' "$fixture_bat_line" | cut -f3)" "$global_bat_hash" "fixture bat hash"
 grep -q 'Upgraded 1 tool' "$evidence_dir/fixture-upgrade.log" || live_fail "fixture upgrade log did not report one tool"
 grep -q 'aqua:sharkdp/bat' "$evidence_dir/fixture-upgrade.log" || live_fail "fixture upgrade log did not name bat"
+pinned_bat="$(env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture_project" which bat)"
+case "$pinned_bat" in
+	*/0.25.0/*) ;;
+	*) live_fail "fixture project did not resolve pinned bat 0.25.0: $pinned_bat" ;;
+esac
+"$pinned_bat" --version | head -1 > "$evidence_dir/fixture-pinned-bat-version.log"
+live_assert_contains "$evidence_dir/fixture-pinned-bat-version.log" '^bat 0\.25\.0' "fixture project pinned bat works"
+live_assert_eq "$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$fixture_project/mise.toml")" "$fixture_project_hash" "fixture pinned project file changed by upgrade"
 printf 'fixture_old_install_ms=%s\nfixture_upgrade_ms=%s\n' "$((fixture_install_end - fixture_start))" "$((fixture_upgrade_end - fixture_install_end))" > "$evidence_dir/fixture-timings.log"
 
-live_section "Safe rollback, second rollback and post-rollback resolution"
-installed_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")"
-missing_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$missing_project/mise.toml")"
-foreign_fork="$full_home/.local/bin/zellij-fork"
-rm -f "$foreign_fork"
-ln -s /bin/true "$foreign_fork"
-foreign_ghostty="$full_config/ghostty/config.ghostty"
-rm -f "$foreign_ghostty"
-printf 'preserve ghostty file\n' > "$foreign_ghostty"
-rm -f "$full_home/.zshenv"
-printf 'preserve zshenv file\n' > "$full_home/.zshenv"
-run_full_log rollback-first bash "$checkout/setup-config.sh" --rollback
-grep -q 'Rollback complete' "$evidence_dir/rollback-first.log" || live_fail "rollback did not report completion"
-printf 'export ORIGINAL_ZSHRC=1\nexport PATH="$HOME/.cargo/bin:$PATH"\n' > "$tmp_root/expected-zshrc"
-diff -u "$tmp_root/expected-zshrc" "$full_home/.zshrc" || live_fail "original .zshrc content mismatch"
-live_assert_eq "$(stat -f '%Lp' "$full_home/.zshrc")" "640" "original .zshrc mode"
-[[ -L "$full_home/.vimrc" ]] || live_fail "original .vimrc symlink was not restored"
-live_assert_eq "$(readlink "$full_home/.vimrc")" "$external_vimrc" "original .vimrc target"
-live_assert_eq "$(cat "$full_home/.zshenv")" "preserve zshenv file" "foreign regular .zshenv preserved"
-live_assert_eq "$(cat "$foreign_ghostty")" "preserve ghostty file" "foreign regular ghostty config preserved"
-[[ -L "$foreign_fork" ]] || live_fail "foreign zellij-fork symlink was removed"
-live_assert_eq "$(readlink "$foreign_fork")" "/bin/true" "foreign zellij-fork symlink target"
-[[ ! -e "$full_config/mise/conf.d/00-dotfiles.toml" && ! -L "$full_config/mise/conf.d/00-dotfiles.toml" ]] || live_fail "Mise fragment link was not removed"
-[[ ! -e "$full_home/.local/bin/dotfiles-cli-install" && ! -L "$full_home/.local/bin/dotfiles-cli-install" ]] || live_fail "full helper link was not removed"
-[[ ! -e "$full_home/.local/bin/dotfiles-cli-update" && ! -L "$full_home/.local/bin/dotfiles-cli-update" ]] || live_fail "CLI helper link was not removed"
-[[ ! -e "$full_config/zellij/config.kdl" && ! -L "$full_config/zellij/config.kdl" ]] || live_fail "zellij config link was not removed"
-[[ ! -e "$full_state/dotfiles/managed-links.tsv" ]] || live_fail "managed links manifest was not removed"
-[[ ! -e "$full_state/dotfiles/profile" ]] || live_fail "profile marker was not removed"
-[[ ! -e "$full_state/dotfiles/rollback-operation" ]] || live_fail "rollback operation record was not removed"
+live_section "Retired rollback flag is rejected without changing state"
+state_snapshot() {
+	find "$full_state/dotfiles" -type f -exec shasum -a 256 {} \; | sort
+}
+state_snapshot > "$evidence_dir/state-before-retired-rollback.tsv"
+rollback_status=0
+run_full bash "$checkout/setup-config.sh" --rollback >"$evidence_dir/rollback-retired.log" 2>&1 || rollback_status=$?
+[[ "$rollback_status" -ne 0 ]] || live_fail "retired rollback flag unexpectedly succeeded"
+grep -q 'retired' "$evidence_dir/rollback-retired.log" || live_fail "retired rollback rejection did not explain retirement"
+state_snapshot > "$evidence_dir/state-after-retired-rollback.tsv"
+diff -u "$evidence_dir/state-before-retired-rollback.tsv" "$evidence_dir/state-after-retired-rollback.tsv" || live_fail "retired rollback changed state"
+assert_link_target "$full_home/.zshrc" "$checkout/.zshrc"
+assert_link_target "$full_config/mise/conf.d/00-dotfiles.toml" "$checkout/.config/mise/conf.d/00-dotfiles.toml"
 live_assert_eq "$(cat "$unrelated_file")" "keep unrelated" "unrelated config preserved"
 live_assert_eq "$(shasum -a 256 "$cargo_bin/rustup" | awk '{print $1}')" "$cargo_hash_before" "Cargo preserved"
 [[ -L "$cargo_bin/cargo" && -L "$cargo_bin/rustc" ]] || live_fail "Cargo proxies were removed"
-live_assert_eq "$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")" "$installed_project_hash" "installed project pin preserved"
-live_assert_eq "$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$missing_project/mise.toml")" "$missing_project_hash" "missing project pin preserved"
-rollback_config="$(run_full "$mise_bin" -C "$scratch" config ls --json 2>/dev/null || true)"
-case "$rollback_config" in
-	*00-dotfiles.toml*) live_fail "Mise still loads dotfiles fragment after rollback" ;;
-esac
-run_full_zsh_log "$full_home" post-rollback-shell "$zsh_bin" -l -i -c '
-print -r -- "original=${ORIGINAL_ZSHRC:-}"
-cargo_path=$(command -v cargo 2>/dev/null || true)
-print -r -- "cargo_path=$cargo_path"
-if [[ -n "$cargo_path" ]]; then
-  cargo --version
-fi
-print -r -- "starship_path=$(command -v starship 2>/dev/null || true)"
-'
-live_assert_exact_line "$evidence_dir/post-rollback-shell.log" "original=1" "original shell config restored"
-live_assert_exact_line "$evidence_dir/post-rollback-shell.log" "cargo_path=$full_home/.cargo/bin/cargo" "Cargo proxy resolves after rollback"
-live_assert_exact_line "$evidence_dir/post-rollback-shell.log" "cargo 1.90.0" "Cargo proxy runs after rollback"
-post_starship_line="$(grep '^starship_path=' "$evidence_dir/post-rollback-shell.log" || true)"
-case "$post_starship_line" in
-	*"$live_mise_data"*) live_fail "rollback left Mise starship active in shell resolution" ;;
-esac
-
-snapshot_paths=("$full_home/.zshrc" "$full_home/.vimrc" "$full_home/.zshenv" "$foreign_ghostty" "$foreign_fork" "$unrelated_file")
-: > "$evidence_dir/post-rollback-snapshot-before.tsv"
-for path in "${snapshot_paths[@]}"; do
-	if [[ -L "$path" ]]; then
-		printf '%s\tlink\t%s\n' "$path" "$(readlink "$path")" >> "$evidence_dir/post-rollback-snapshot-before.tsv"
-	else
-		printf '%s\tfile\t%s\n' "$path" "$(shasum -a 256 "$path" | awk '{print $1}')" >> "$evidence_dir/post-rollback-snapshot-before.tsv"
-	fi
-done
-run_full_log rollback-second bash "$checkout/setup-config.sh" --rollback
-grep -q 'No recorded dotfiles rollback operation found' "$evidence_dir/rollback-second.log" || live_fail "second rollback did not report missing operation"
-if grep -q 'Rollback complete' "$evidence_dir/rollback-second.log"; then
-	live_fail "second rollback was not a clean no-op"
-fi
-: > "$evidence_dir/post-rollback-snapshot-after.tsv"
-for path in "${snapshot_paths[@]}"; do
-	if [[ -L "$path" ]]; then
-		printf '%s\tlink\t%s\n' "$path" "$(readlink "$path")" >> "$evidence_dir/post-rollback-snapshot-after.tsv"
-	else
-		printf '%s\tfile\t%s\n' "$path" "$(shasum -a 256 "$path" | awk '{print $1}')" >> "$evidence_dir/post-rollback-snapshot-after.tsv"
-	fi
-done
-diff -u "$evidence_dir/post-rollback-snapshot-before.tsv" "$evidence_dir/post-rollback-snapshot-after.tsv" || live_fail "second rollback changed files"
-[[ ! -e "$full_state/dotfiles/managed-links.tsv" && ! -e "$full_state/dotfiles/profile" ]] || live_fail "second rollback recreated state"
 
 live_section "macOS ARM64 live test summary"
 printf 'Host: %s %s\n' "$(uname -s)" "$(uname -m)"
@@ -777,7 +696,7 @@ printf 'Install and update timings:\n'
 cat "$evidence_dir/install-timings.log"
 cat "$evidence_dir/update-tools-timings.log"
 cat "$evidence_dir/fixture-timings.log"
-printf 'Exclusion: the native macOS harness runs real setup-config, Mise downloads and native ARM64 tools, shell startup, two real update_tools runs, isolated one-tool upgrade, repair and rollback in isolated HOME/XDG directories; it does not run Homebrew/apt bootstrap, login-shell changes, font installs or system package upgrades.\n' > "$evidence_dir/exclusions.log"
+printf 'Exclusion: the native macOS harness runs real setup-config twice, Mise downloads and native ARM64 tools, shell startup, two real update_tools runs, an isolated one-tool upgrade with a project pinned to the previous version, normal shim rebuild and retired rollback rejection in isolated HOME/XDG directories; it does not run Homebrew/apt bootstrap, login-shell changes, font installs or system package upgrades.\n' > "$evidence_dir/exclusions.log"
 printf 'Exclusions:\n'
 cat "$evidence_dir/exclusions.log"
 printf 'Evidence directory: %s\n' "$evidence_dir"

@@ -110,7 +110,7 @@ _dotfiles_manifest_has_helper() {
 	local name="$2"
 	local bin_phys
 	grep -Fqx -- "$HOME/.local/bin/$name" "$manifest" 2>/dev/null && return 0
-	bin_phys="$(cd -P "$HOME/.local/bin" 2>/dev/null && pwd -P)" || return 1
+	bin_phys="$(cd -P -- "$HOME/.local/bin" 2>/dev/null && pwd -P)" || return 1
 	[[ -n "$bin_phys" ]] || return 1
 	grep -Fqx -- "$bin_phys/$name" "$manifest" 2>/dev/null
 }
@@ -146,90 +146,46 @@ _dotfiles_profile_mode() {
 	printf 'minimal\n'
 }
 
-_dotfiles_resolve_path() {
-	local target="$1"
-	local link directory
-	local hops=0
-	[[ -n "$target" ]] || return 1
-	[[ "$target" == /* ]] || target="$PWD/$target"
-	while [[ -L "$target" ]]; do
-		hops=$((hops + 1))
-		((hops <= 40)) || return 1
-		link="$(readlink "$target" 2>/dev/null)" || return 1
-		case "$link" in
-			/*) target="$link" ;;
-			*) target="${target:h}/$link" ;;
-		esac
-	done
-	if [[ -d "$target" ]]; then
-		(cd -P -- "$target" 2>/dev/null && pwd -P)
-		return
-	fi
-	[[ -e "$target" ]] || return 1
-	directory="$(cd -P -- "${target:h}" 2>/dev/null && pwd -P)" || return 1
-	if [[ "$directory" == "/" ]]; then
-		printf '/%s\n' "${target:t}"
-	else
-		printf '%s/%s\n' "$directory" "${target:t}"
-	fi
-}
-
-_dotfiles_expected_checkout() {
-	local loaded_file resolved
-	loaded_file="${_dotfiles_loaded_source:-${(%):-%x}}"
-	resolved="$(_dotfiles_resolve_path "$loaded_file")" || return 1
-	[[ -n "$resolved" ]] || return 1
-	printf '%s\n' "${resolved:h}"
-}
-
 _dotfiles_owned_helper() {
 	local helper_path="$1"
 	local name="$2"
 	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-	local manifest expected_checkout expected_source resolved_helper resolved_expected
+	local manifest loaded expected_source
 	if [[ "$state_home" != /* ]]; then
 		state_home="$HOME/.local/state"
 	fi
 	manifest="$state_home/dotfiles/managed-links.tsv"
 	[[ -L "$helper_path" && -f "$helper_path" && -x "$helper_path" ]] || return 1
-	expected_checkout="$(_dotfiles_expected_checkout)" || return 1
-	expected_source="$expected_checkout/bin/$name"
+	loaded="${_dotfiles_loaded_source:-${(%):-%x}}"
+	expected_source="${loaded:A:h}/bin/$name"
 	[[ -f "$expected_source" && -x "$expected_source" ]] || return 1
-	resolved_helper="$(_dotfiles_resolve_path "$helper_path")" || return 1
-	resolved_expected="$(_dotfiles_resolve_path "$expected_source")" || return 1
-	[[ "$resolved_helper" == "$resolved_expected" ]] || return 1
+	[[ "$helper_path:A" == "$expected_source:A" ]] || return 1
 	if [[ -r "$manifest" ]]; then
 		_dotfiles_manifest_has_helper "$manifest" "$name" || return 1
 	fi
 	return 0
 }
 
-update_rust() {
+_dotfiles_run_update_helper() {
+	local name="$1"
+	shift
 	local mode helper
 	mode="$(_dotfiles_profile_mode)"
-	if [[ "$mode" != full ]]; then
-		return 0
-	fi
-	helper="$HOME/.local/bin/dotfiles-rustup-update"
-	if ! _dotfiles_owned_helper "$helper" dotfiles-rustup-update; then
-		printf 'Error: full dotfiles profile helper is missing, broken, or not executable, or not owned by the expected checkout: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
-		return 1
-	fi
-	"$helper"
-}
-
-update_tools() {
-	local mode helper
-	mode="$(_dotfiles_profile_mode)"
-	if [[ "$mode" != full ]]; then
-		return 0
-	fi
-	helper="$HOME/.local/bin/dotfiles-cli-update"
-	if ! _dotfiles_owned_helper "$helper" dotfiles-cli-update; then
+	[[ "$mode" == full ]] || return 0
+	helper="$HOME/.local/bin/$name"
+	if ! _dotfiles_owned_helper "$helper" "$name"; then
 		printf 'Error: full dotfiles profile helper is missing, broken, or not executable, or not owned by the expected checkout: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
 		return 1
 	fi
 	"$helper" "$@"
+}
+
+update_rust() {
+	_dotfiles_run_update_helper dotfiles-rustup-update
+}
+
+update_tools() {
+	_dotfiles_run_update_helper dotfiles-cli-update "$@"
 }
 
 update_rust_tools() {
@@ -263,17 +219,8 @@ alias gcmsg='git commit -S -m'
 alias grbi='git rebase -i'
 alias gcl='git clean -fdx'
 sau() {
-	local rc
-	update_system
-	rc=$?
-	if (( rc != 0 )); then
-		return $rc
-	fi
-	update_rust
-	rc=$?
-	if (( rc != 0 )); then
-		return $rc
-	fi
+	update_system || return $?
+	update_rust || return $?
 	update_tools
 }
 alias sai='sudo apt install'

@@ -21,7 +21,6 @@ FORMULAS = [
     "fnm",
     "direnv",
     "uv",
-    "cargo-binstall",
     "opencode",
 ]
 APT_PACKAGES = [
@@ -394,11 +393,6 @@ class BootstrapTests(unittest.TestCase):
             "uv",
             'printf "uv %s\\n" "$*" >> "$CALL_LOG"\nexit 0',
         )
-        self._write_shim(
-            shim_dir,
-            "cargo-binstall",
-            'printf "cargo-binstall %s\\n" "$*" >> "$CALL_LOG"\nexit 0',
-        )
         for name in ["zsh", "starship", "ripgrep", "lsd", "bat", "gitui", "zellij"]:
             self._write_shim(shim_dir, name, "exit 0")
 
@@ -545,6 +539,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("brew install --cask codex", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask ghostty", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask font-caskaydia-cove-nerd-font", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("cargo-binstall", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("cargo-binstall", Path(env["RUSTUP_LOG"]).read_text())
 
         self._drift_zshrc()
         second = self._run(env, "--gui", script=download_script)
@@ -761,6 +757,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(Path(env["DOTFILES_MISE_APT_SOURCE"]).is_file())
         self.assertNotIn("alacritty", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("snap ", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("cargo-binstall", Path(env["CALL_LOG"]).read_text())
         first_install = next(
             line for line in calls if line.startswith("apt-get install -y ") and "ghostty" not in line
         )

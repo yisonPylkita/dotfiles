@@ -12,8 +12,8 @@
 #   macOS: Homebrew
 #   Ubuntu: apt
 # Node uses the system LTS unless it is too old for the current tools; in
-# that case fnm installs a newer LTS. Rust tools are installed as prebuilt
-# binaries through cargo-binstall, never compiled locally.
+# that case fnm installs a newer LTS. Rust is managed by rustup, and the six
+# interactive CLI tools are prebuilt Mise-managed binaries.
 #
 # Usage:
 #   bash new.bash
@@ -447,8 +447,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	if [[ "$GUI_SETUP" == true ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
-			neovim fzf git-lfs python node fnm direnv uv \
-			cargo-binstall
+			neovim fzf git-lfs python node fnm direnv uv
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
 		echo "${BLUE}Ensuring Mise${RESTORE}"
@@ -518,12 +517,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 	fi
 	# Stable is the default; other installed toolchains are kept and reported.
 	"$HOME/.cargo/bin/rustup" default stable
-
-	if [[ $SYSTEM_TYPE == U* ]] && ! command -v cargo-binstall >/dev/null 2>&1; then
-		echo "${BLUE}Installing cargo-binstall (prebuilt)${RESTORE}"
-		curl -L --proto '=https' --tlsv1.2 -sSf \
-			https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-	fi
 fi
 
 echo "${BLUE}Setting up dotfiles${RESTORE}"

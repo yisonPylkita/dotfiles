@@ -42,36 +42,8 @@ resolve_script_dir() {
 repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
 source "$repo_dir/bin/dotfiles-mise-lib.sh"
 dotfiles_init_env "$repo_dir"
-
-if ! command -v jq >/dev/null 2>&1; then
-	printf 'Error: jq is required to update Mise-managed CLI tools.\n' >&2
-	exit 1
-fi
-
-if [[ ! -f "$DOTFILES_TRACKED_CONFIG" ]]; then
-	printf 'Error: tracked Mise configuration is missing: %s\n' "$DOTFILES_TRACKED_CONFIG" >&2
-	exit 1
-fi
-if [[ ! -e "$DOTFILES_MISE_CONFIG_FILE" ]]; then
-	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
-	exit 1
-fi
-if ! dotfiles_validate_owned_link "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG"; then
-	printf 'Error: Mise global config fragment is not owned by this dotfiles checkout: %s (expected symlink to %s). Run setup-config.sh --gui to repair it.\n' \
-		"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
-	exit 1
-fi
-
-mise_bin="$(dotfiles_find_mise_candidate || true)"
-if [[ -z "$mise_bin" ]]; then
-	printf 'Error: mise is not installed. Run setup --gui on a full profile or install Mise first.\n' >&2
-	exit 1
-fi
-if ! dotfiles_validate_mise "$mise_bin"; then
-	printf 'Error: incompatible mise at %s (version %s); require >= %s.\n' \
-		"$mise_bin" "${DOTFILES_MISE_VERSION:-unknown}" "$DOTFILES_MISE_MIN_VERSION" >&2
-	exit 1
-fi
+dotfiles_prepare_cli_environment update || exit 1
+mise_bin="$DOTFILES_MISE_SELECTED_BIN"
 
 canonical_target="$(dotfiles_canonical_target "$DOTFILES_MISE_CONFIG_FILE")"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-update.XXXXXX")"
@@ -86,7 +58,6 @@ fi
 
 managed_tools="$(printf '%s\n' "$ls_json" | dotfiles_mise_managed_keys \
 	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
-
 if [[ -z "$managed_tools" ]]; then
 	printf 'Error: no dotfiles-managed tools found in %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
 	exit 1

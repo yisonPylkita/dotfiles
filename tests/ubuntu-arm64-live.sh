@@ -426,10 +426,6 @@ if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotf
 	fail "Mise did not win over legacy Cargo copies in login shell"
 fi
 live_assert_exact_line "$evidence/legacy-login-shell.log" "legacy-login-ok" "legacy login shell check"
-run_user_log dotfull /home/dotfull duplicate-warning bash -c \
-	'PATH="/home/dotfull/.cargo/bin:$PATH" /home/dotfull/.local/bin/dotfiles-cli-install'
-grep -q 'duplicate starship found at /home/dotfull/.cargo/bin/starship' "$evidence/duplicate-warning.log" || fail "duplicate warning missing"
-grep -q 'Mise remains selected' "$evidence/duplicate-warning.log" || fail "duplicate warning missing Mise note"
 [[ -f /home/dotfull/.cargo/bin/starship ]] || fail "legacy Cargo binary was removed"
 
 section "Project override and update isolation"
@@ -536,22 +532,16 @@ diff -u "$evidence/six-before-updates.tsv" "$evidence/six-after-updates.tsv" || 
 mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-after-updates.tsv"
 diff -u "$evidence/mise-cache-before-updates.tsv" "$evidence/mise-cache-after-updates.tsv" || fail "repeat updates changed Mise download cache"
 
-section "Missing shim and missing binary repair"
+section "Missing shim is rebuilt by normal reshim without replacing tools"
 rm -f /home/dotfull/.local/share/mise/shims/zellij
-run_user_log dotfull /home/dotfull repair-shim bash -c '/home/dotfull/.local/bin/dotfiles-cli-install'
-[[ -L /home/dotfull/.local/share/mise/shims/zellij ]] || fail "missing shim was not repaired"
-six_snapshot dotfull /home/dotfull > "$evidence/six-after-shim-repair.tsv"
-diff -u "$evidence/six-after-updates.tsv" "$evidence/six-after-shim-repair.tsv" || fail "shim repair changed binaries"
-gitui_path="$(mise_which_user dotfull /home/dotfull gitui)"
-gitui_resolved="$(readlink -f "$gitui_path")"
-rm -f "$gitui_resolved"
-other_before="$(for bin in starship rg lsd bat zellij; do path="$(readlink -f "$(mise_which_user dotfull /home/dotfull "$bin")")"; printf '%s\t%s\t%s\n' "$bin" "$(sha256sum "$path" | awk '{print $1}')" "$(stat -c %Y "$path")"; done)"
-run_user_log dotfull /home/dotfull repair-binary bash -c '/home/dotfull/.local/bin/dotfiles-cli-install'
-grep -q 'Repairing incomplete Mise installation: aqua:gitui-org/gitui' "$evidence/repair-binary.log" || fail "missing binary repair was not reported"
-gitui_repaired="$(readlink -f "$(mise_which_user dotfull /home/dotfull gitui)")"
-[[ -x "$gitui_repaired" ]] || fail "missing binary was not repaired"
-other_after="$(for bin in starship rg lsd bat zellij; do path="$(readlink -f "$(mise_which_user dotfull /home/dotfull "$bin")")"; printf '%s\t%s\t%s\n' "$bin" "$(sha256sum "$path" | awk '{print $1}')" "$(stat -c %Y "$path")"; done)"
-assert_eq "$other_after" "$other_before" "repair changed healthy tools"
+run_user_log dotfull /home/dotfull shim-rebuild bash -c '/home/dotfull/.local/bin/dotfiles-cli-install'
+[[ -L /home/dotfull/.local/share/mise/shims/zellij ]] || fail "missing shim was not rebuilt by reshim"
+assert_eq "$(readlink -f /home/dotfull/.local/share/mise/shims/zellij)" "$(readlink -f /usr/bin/mise)" "rebuilt shim target"
+if grep -Eq 'installed [1-9][0-9]* tools?|downloading' "$evidence/shim-rebuild.log"; then
+	fail "shim rebuild unexpectedly downloaded or installed tools"
+fi
+six_snapshot dotfull /home/dotfull > "$evidence/six-after-shim-rebuild.tsv"
+diff -u "$evidence/six-after-updates.tsv" "$evidence/six-after-shim-rebuild.tsv" || fail "shim rebuild changed binaries"
 
 section "Isolated single-tool upgrade fixture"
 fixture="/home/dotfull/upgrade-fixture"
@@ -571,6 +561,9 @@ cp /home/dotfull/dotfiles/bin/dotfiles-cli-install \
 	"$fixture/repo/bin/"
 chmod 755 "$fixture/repo/bin/dotfiles-cli-install" "$fixture/repo/bin/dotfiles-cli-update"
 ln -s "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" "$fixture/config/mise/conf.d/00-dotfiles.toml"
+fixture_project="$fixture/home/project-pinned"
+mkdir -p "$fixture_project"
+printf '[tools]\n"aqua:sharkdp/bat" = "0.25.0"\n' > "$fixture_project/mise.toml"
 chown -R dotfull:dotfull "$fixture"
 fixture_env=(HOME="$fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" XDG_CACHE_HOME="$fixture/cache" XDG_STATE_HOME="$fixture/state" DOTFILES_MISE_BIN=/usr/bin/mise)
 fixture_snapshot() {
@@ -588,6 +581,12 @@ if ! sudo -u dotfull -H env -i "${fixture_env[@]}" \
 	fail "fixture install failed"
 fi
 fixture_snapshot > "$evidence/fixture-before-upgrade.tsv"
+sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise -C "$fixture_project" trust >/dev/null 2>&1 || true
+if ! sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise -C "$fixture_project" install > "$evidence/fixture-project-install.log" 2>&1; then
+	cat "$evidence/fixture-project-install.log" >&2
+	fail "fixture pinned project install failed"
+fi
+project_pinned_hash_before="$(sha256sum "$fixture_project/mise.toml" | awk '{print $1}')"
 global_bat_version="$(mise_which_user dotfull /home/dotfull bat)"
 global_bat_version="$("$global_bat_version" --version 2>/dev/null | head -1 || true)"
 cp /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml"
@@ -605,6 +604,14 @@ printf '%s\n' "$fixture_after" | grep '^bat' | grep -qF "$global_bat_version" ||
 grep -q 'Upgraded 1 tool' "$evidence/fixture-upgrade.log" || fail "fixture upgrade log did not report one tool"
 grep -q 'aqua:sharkdp/bat' "$evidence/fixture-upgrade.log" || fail "fixture upgrade log did not name bat"
 printf '%s\n' "$fixture_after" > "$evidence/fixture-after-upgrade.tsv"
+pinned_bat="$(sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise -C "$fixture_project" which bat)"
+case "$pinned_bat" in
+	*/0.25.0/*) ;;
+	*) fail "fixture project did not resolve pinned bat 0.25.0: $pinned_bat" ;;
+esac
+"$pinned_bat" --version | head -1 > "$evidence/fixture-pinned-bat-version.log"
+live_assert_contains "$evidence/fixture-pinned-bat-version.log" '^bat 0\.25\.0' "fixture project pinned bat works"
+assert_eq "$(sha256sum "$fixture_project/mise.toml" | awk '{print $1}')" "$project_pinned_hash_before" "fixture pinned project file changed by upgrade"
 
 section "User config precedence and conflicting definitions"
 user_fixture="/home/dotfull/config-fixture"
@@ -692,6 +699,22 @@ grep -q 'already installed' "$evidence/full-second.log" || fail "second full set
 if grep -q 'installed 1 tool\|installed 2 tools\|Upgraded' "$evidence/full-second.log"; then
 	fail "second full setup unexpectedly installed or upgraded a managed tool"
 fi
+[[ -f /home/dotfull/.cargo/bin/starship ]] || fail "legacy Cargo binary was removed"
+
+section "Retired rollback flag is rejected without changing state"
+links_hash_before="$(sha256sum /home/dotfull/.local/state/dotfiles/managed-links.tsv | awk '{print $1}')"
+profile_hash_before="$(sha256sum /home/dotfull/.local/state/dotfiles/profile | awk '{print $1}')"
+backups_before="$(find /home/dotfull/.local/state/dotfiles -maxdepth 1 -type d -name 'dotfiles-setup-*' | sort)"
+set +e
+sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 bash /home/dotfull/dotfiles/setup-config.sh --rollback > "$evidence/rollback-retired.out" 2> "$evidence/rollback-retired.err"
+rollback_rc=$?
+set -e
+[[ "$rollback_rc" -ne 0 ]] || fail "retired rollback flag unexpectedly succeeded"
+grep -q 'retired' "$evidence/rollback-retired.err" || fail "retired rollback rejection did not explain retirement"
+assert_eq "$(sha256sum /home/dotfull/.local/state/dotfiles/managed-links.tsv | awk '{print $1}')" "$links_hash_before" "retired rollback changed managed links"
+assert_eq "$(sha256sum /home/dotfull/.local/state/dotfiles/profile | awk '{print $1}')" "$profile_hash_before" "retired rollback changed profile"
+assert_eq "$(find /home/dotfull/.local/state/dotfiles -maxdepth 1 -type d -name 'dotfiles-setup-*' | sort)" "$backups_before" "retired rollback changed backups"
+[[ -L /home/dotfull/.zshrc ]] || fail "retired rollback changed .zshrc link"
 
 section "Running deterministic tests and CI-equivalent checks in guest"
 python3 -m venv /tmp/dotfiles-ruff-venv
@@ -702,7 +725,9 @@ python3 -m unittest discover -s tests -v > "$evidence/unit-tests.log" 2>&1 || {
 	fail "unit tests failed in guest"
 }
 shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update \
-	bin/dotfiles-rustup-update bin/dotfiles-rust-update bin/dotfiles-ai-build bin/rustup-report \
+	bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/dotfiles-rust-update \
+	bin/dotfiles-ai-build bin/rustup-report tests/live-common.sh \
+	tests/run-macos-arm64-live.sh tests/run-ubuntu-arm64-lima.sh tests/ubuntu-arm64-live.sh \
 	> "$evidence/shellcheck.log" 2>&1 || {
 	cat "$evidence/shellcheck.log" >&2
 	fail "shellcheck failed in guest"
@@ -712,13 +737,17 @@ shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli
 	fail "ruff failed in guest"
 }
 bash -n new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update \
-	bin/dotfiles-rustup-update bin/dotfiles-rust-update
+	bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/dotfiles-rust-update \
+	bin/dotfiles-ai-build bin/rustup-report tests/live-common.sh \
+	tests/run-macos-arm64-live.sh tests/run-ubuntu-arm64-lima.sh tests/ubuntu-arm64-live.sh
 zsh -n .zshenv .zprofile .zshrc
 
 section "Guest live test summary"
 printf 'Ubuntu %s %s %s\n' "$VERSION_ID" "$(uname -m)" "$(dpkg --print-architecture)"
 printf 'Minimal profile: passed twice without Mise\n'
 printf 'Full profile: passed twice with Mise %s\n' "$(user_out dotfull /home/dotfull /usr/bin/mise --version | awk '{print $1}')"
+printf 'Pinned project after single-tool upgrade: bat 0.25.0\n'
+printf 'Retired rollback rejection: unchanged state\n'
 printf 'Managed tool paths and architecture:\n'
 cat "$evidence/full-tools-paths.log"
 printf 'Managed tool versions:\n'

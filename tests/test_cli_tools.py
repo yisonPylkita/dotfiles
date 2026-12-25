@@ -51,9 +51,13 @@ if "-C" in args:
 else:
     command = args[0] if args else None
     rest = args[1:]
-def maybe_fail(name):
+def maybe_fail(name, message_name=None):
     value = os.environ.get(name)
     if value:
+        if message_name:
+            message = os.environ.get(message_name)
+            if message:
+                print(message, file=sys.stderr)
         sys.exit(int(value))
 def data_root():
     return pathlib.Path(os.environ.get("MISE_DATA_DIR") or os.environ["FAKE_MISE_DATA_ROOT"])
@@ -70,79 +74,12 @@ if command == "ls":
     ls_file = root / "ls.json"
     sys.stdout.write(ls_file.read_text() if ls_file.exists() else "{}")
     sys.exit(0)
-if command == "registry":
-    maybe_fail("FAKE_MISE_REGISTRY_EXIT")
-    missing = os.environ.get("FAKE_MISE_REGISTRY_MISSING_TOOL")
-    entries = [
-        {"short": key.split("/")[-1], "backends": [key], "bins": [tools[key]]}
-        for key in tools
-        if key != missing
-    ]
-    print(json.dumps(entries))
-    sys.exit(0)
-if command == "which":
-    tool_arg = None
-    bin_name = None
-    position = 0
-    while position < len(rest):
-        if rest[position] == "--tool":
-            tool_arg = rest[position + 1] if position + 1 < len(rest) else None
-            position += 2
-        elif rest[position].startswith("-"):
-            position += 1
-        else:
-            bin_name = rest[position]
-            position += 1
-    if not tool_arg or "@" not in tool_arg:
-        sys.exit(1)
-    key, version = tool_arg.rsplit("@", 1)
-    if key not in tools or (bin_name and tools[key] != bin_name):
-        sys.exit(1)
-    stage_env = os.environ.get("MISE_DATA_DIR")
-    is_stage = bool(stage_env) and pathlib.Path(stage_env).resolve() != pathlib.Path(os.environ["FAKE_MISE_DATA_ROOT"]).resolve()
-    if not is_stage and os.environ.get("FAKE_MISE_WHICH_FAIL_REAL_FROM_CALL"):
-        counter_path = root / ("which-" + safe_key(key) + ".count")
-        count = int(counter_path.read_text()) if counter_path.exists() else 0
-        count += 1
-        counter_path.write_text(str(count))
-        if count >= int(os.environ["FAKE_MISE_WHICH_FAIL_REAL_FROM_CALL"]):
-            sys.exit(1)
-    if not is_stage and os.environ.get("FAKE_MISE_WHICH_FAIL_TOOL") == key:
-        sys.exit(1)
-    path = binary_path(key, version)
-    if path.exists() or path.is_symlink():
-        print(path)
-        sys.exit(0)
-    sys.exit(1)
 if command == "upgrade":
     maybe_fail("FAKE_MISE_UPGRADE_EXIT")
     print("mise fake upgrade")
     sys.exit(0)
 if command == "install":
-    maybe_fail("FAKE_MISE_INSTALL_EXIT")
-    requested = [arg for arg in rest if not arg.startswith("-")]
-    stage_env = os.environ.get("MISE_DATA_DIR")
-    is_stage = bool(stage_env) and pathlib.Path(stage_env).resolve() != pathlib.Path(os.environ["FAKE_MISE_DATA_ROOT"]).resolve()
-    if is_stage:
-        maybe_fail("FAKE_MISE_STAGE_EXIT")
-        if os.environ.get("FAKE_MISE_STAGE_CREATE", "1") != "0":
-            for argument in requested:
-                if "@" not in argument:
-                    continue
-                key, version = argument.rsplit("@", 1)
-                if key not in tools:
-                    continue
-                path = binary_path(key, version)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if os.environ.get("FAKE_MISE_STAGE_SYMLINK") == "1" and key == "aqua:sharkdp/bat":
-                    payload = path.parent / "payload" / "bat"
-                    payload.parent.mkdir(parents=True, exist_ok=True)
-                    payload.write_text("repaired payload\\n")
-                    payload.chmod(0o755)
-                    path.symlink_to(payload)
-                else:
-                    path.write_text("repaired\\n")
-                    path.chmod(0o755)
+    maybe_fail("FAKE_MISE_INSTALL_EXIT", "FAKE_MISE_INSTALL_ERROR")
     print("mise fake install")
     sys.exit(0)
 if command == "reshim":
@@ -244,6 +181,28 @@ class FakeMiseFixture(unittest.TestCase):
                 continue
             self.create_binary(key)
 
+    def binary_snapshot(self):
+        snapshot = {}
+        for key in TOOLS:
+            path = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
+            if path.exists():
+                snapshot[key] = (path.read_bytes(), path.stat().st_mtime_ns)
+        return snapshot
+
+    def assert_no_repair_or_lookup_calls(self):
+        commands = []
+        for call in self.calls():
+            args = call["args"]
+            self.assertNotIn("--force", args)
+            if "-C" in args:
+                index = args.index("-C")
+                if len(args) > index + 2:
+                    commands.append(args[index + 2])
+        self.assertNotIn("registry", commands)
+        self.assertNotIn("which", commands)
+        self.assertNotIn("uninstall", commands)
+        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")) if self.install_root.exists() else [], [])
+
     def entry(self, key, installed=True, source=None, version=None):
         version = version or TOOLS[key][0]
         return {
@@ -309,14 +268,6 @@ class FakeMiseFixture(unittest.TestCase):
                 if len(args) > index + 2 and args[index + 2] == command:
                     result.append(call)
         return result
-
-    def repair_install_calls(self):
-        return [
-            call
-            for call in self.command_calls("install")
-            if call.get("mise_data_dir")
-            and Path(call["mise_data_dir"]).resolve() != self.mise_data.resolve()
-        ]
 
     def scratch_of(self, call):
         args = call["args"]
@@ -385,6 +336,25 @@ class CliUpdateTests(FakeMiseFixture):
         self.assertIn("--global", args)
         self.assertNotIn("--force", args)
         self.assertEqual({arg for arg in args if arg in TOOLS}, set(TOOLS))
+
+    def test_empty_managed_selection_never_runs_unrestricted_upgrade(self):
+        other_source = self.xdg_config / "mise/config.toml"
+        other_source.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "aqua:jqlang/jq": [
+                {
+                    "version": "1.8.2",
+                    "source": {"type": "mise.toml", "path": str(other_source)},
+                    "installed": True,
+                    "active": True,
+                }
+            ]
+        }
+        (self.fake_root / "ls.json").write_text(json.dumps(data))
+        result = self.run_script(self.update_script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no dotfiles-managed tools found", result.stderr)
+        self.assertEqual(self.command_calls("upgrade"), [])
 
     def test_ls_failure_propagates_status(self):
         result = self.run_script(self.update_script, env=self.env(FAKE_MISE_LS_EXIT="17"))
@@ -506,21 +476,31 @@ class CliInstallTests(FakeMiseFixture):
         self.assertEqual(set(install_args[index + 1 :]), set(TOOLS))
         scratch = Path(self.scratch_of(install_calls[0]))
         self.assertNotEqual(scratch.resolve(), self.project.resolve())
-        self.assertGreaterEqual(len(self.command_calls("reshim")), 1)
+        self.assertEqual(len(self.command_calls("reshim")), 1)
+        self.assert_no_repair_or_lookup_calls()
         self.assert_project_unchanged()
 
-    def test_unavailable_release_and_network_failure_preserve_working_binary(self):
+    def test_install_creates_rg_shim_without_runtime_command_lookup(self):
+        self.create_all_binaries()
+        result = self.run_script(self.install_script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.mise_data / "shims/rg").is_symlink())
+        self.assertFalse((self.mise_data / "shims/ripgrep").exists())
+        self.assert_no_repair_or_lookup_calls()
+        self.assertEqual(self.command_calls("which"), [])
+        self.assertEqual(self.command_calls("registry"), [])
+
+    def test_failed_install_preserves_working_binaries_without_repair_or_retry(self):
         cases = [
             ("42", "no native release asset for aqua:sharkdp/bat on arm64"),
             ("7", "network unreachable while downloading aqua:sharkdp/bat"),
         ]
         for exit_code, error_message in cases:
             with self.subTest(exit_code=exit_code):
-                (self.fake_root / "calls.jsonl").unlink(missing_ok=True)
+                self.temp.cleanup()
+                self.setUp()
                 self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-                starship_binary = self.install_path("aqua:starship/starship", "1.28.1") / "starship"
-                before_content = starship_binary.read_bytes()
-                before_mtime = starship_binary.stat().st_mtime_ns
+                before = self.binary_snapshot()
                 data = json.loads((self.fake_root / "ls.json").read_text())
                 data["aqua:sharkdp/bat"] = [
                     self.entry("aqua:sharkdp/bat", installed=False)
@@ -534,20 +514,26 @@ class CliInstallTests(FakeMiseFixture):
                     ),
                 )
                 self.assertEqual(result.returncode, int(exit_code))
+                self.assertIn(error_message, result.stderr)
                 self.assertIn("Existing working installations were left untouched", result.stderr)
                 self.assertIn("aqua:sharkdp/bat", result.stderr)
                 self.assertIn("pin a known working version", result.stderr)
-                self.assertEqual(starship_binary.read_bytes(), before_content)
-                self.assertEqual(starship_binary.stat().st_mtime_ns, before_mtime)
-                self.assertEqual(len(self.command_calls("uninstall")), 0)
+                self.assertEqual(len(self.command_calls("install")), 1)
+                self.assertEqual(self.command_calls("reshim"), [])
+                self.assert_no_repair_or_lookup_calls()
+                self.assertEqual(self.binary_snapshot(), before)
                 self.assert_project_unchanged()
 
-    def test_ls_failure_propagates_status(self):
+    def test_ls_lookup_failure_preserves_working_binaries_without_install(self):
         self.create_all_binaries()
+        before = self.binary_snapshot()
         result = self.run_script(self.install_script, env=self.env(FAKE_MISE_LS_EXIT="19"))
         self.assertEqual(result.returncode, 19)
         self.assertEqual(self.command_calls("install"), [])
+        self.assertEqual(self.command_calls("reshim"), [])
         self.assertIn("could not read global Mise tool state", result.stderr)
+        self.assert_no_repair_or_lookup_calls()
+        self.assertEqual(self.binary_snapshot(), before)
 
     def test_conflicting_user_tool_definition_is_rejected_without_changes(self):
         user_config = self.xdg_config / "mise/config.toml"
@@ -602,114 +588,9 @@ class CliInstallTests(FakeMiseFixture):
         )
         self.assertEqual(user_config.read_text(), '[tools]\n"aqua:sharkdp/bat" = "0.25.0"\n')
 
-    def test_repairs_only_broken_binary_without_reinstalling_good_tools(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        bat_path.joinpath("README.md").write_text("docs only\n")
-        doctor = bat_path / "doctor"
-        doctor.write_text("#!/bin/sh\nexit 0\n")
-        doctor.chmod(0o755)
-        before = {}
-        for key in TOOLS:
-            if key == "aqua:sharkdp/bat":
-                continue
-            binary = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
-            before[key] = (binary.read_bytes(), binary.stat().st_mtime_ns)
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Repairing incomplete Mise installation: aqua:sharkdp/bat@0.27.0", result.stderr)
-        repair_calls = self.repair_install_calls()
-        self.assertEqual(len(repair_calls), 1)
-        args = repair_calls[0]["args"]
-        index = args.index("install")
-        self.assertEqual(args[index + 1 :], ["aqua:sharkdp/bat@0.27.0"])
-        self.assertEqual(bat_path.joinpath("bat").read_text(), "repaired\n")
-        self.assertTrue(os.access(bat_path.joinpath("bat"), os.X_OK))
-        self.assertFalse(doctor.exists())
-        for key, (content, mtime) in before.items():
-            binary = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
-            self.assertEqual(binary.read_bytes(), content)
-            self.assertEqual(binary.stat().st_mtime_ns, mtime)
-        self.assertEqual(len(self.command_calls("uninstall")), 0)
-        self.assertNotIn("--force", [arg for call in self.calls() for arg in call["args"]])
-        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
-        command_names = []
-        for call in self.calls():
-            args = call["args"]
-            if "-C" not in args:
-                continue
-            index = args.index("-C")
-            command_names.append(args[index + 2])
-        self.assertLess(command_names.index("reshim"), command_names.index("which"))
-        self.assertLess(command_names.index("install"), command_names.index("reshim"))
-
-    def test_ripgrep_expected_command_is_rg_and_staged_repair_validates_it(self):
-        self.create_all_binaries(except_keys=("aqua:BurntSushi/ripgrep",))
-        rg_path = self.install_path("aqua:BurntSushi/ripgrep", "16.0.0")
-        rg_path.mkdir(parents=True, exist_ok=True)
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        repair_calls = self.repair_install_calls()
-        self.assertEqual(len(repair_calls), 1)
-        args = repair_calls[0]["args"]
-        index = args.index("install")
-        self.assertEqual(args[index + 1 :], ["aqua:BurntSushi/ripgrep@16.0.0"])
-        self.assertEqual(rg_path.joinpath("rg").read_text(), "repaired\n")
-        which_calls = self.command_calls("which")
-        self.assertTrue(
-            any(
-                "aqua:BurntSushi/ripgrep@16.0.0" in call["args"] and "rg" in call["args"]
-                for call in which_calls
-            )
-        )
-        for call in which_calls:
-            self.assertNotIn("ripgrep", call["args"])
-            self.assertNotIn("BurntSushi/ripgrep", call["args"])
-
-    def test_staged_repair_rewrites_stage_symlinks_to_real_install(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        bat_path.joinpath("marker").write_text("old broken\n")
-        result = self.run_script(
-            self.install_script,
-            env=self.env(FAKE_MISE_STAGE_SYMLINK="1"),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        link = bat_path / "bat"
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(os.readlink(link), str(bat_path / "payload/bat"))
-        self.assertEqual(bat_path.joinpath("payload/bat").read_text(), "repaired payload\n")
-        self.assertTrue(os.access(link, os.X_OK))
-        self.assertFalse(bat_path.joinpath("marker").exists())
-        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
-
-    def test_post_swap_verification_failure_restores_previous_install(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        marker = bat_path / "marker"
-        marker.write_text("keep broken install\n")
-        before_mtime = marker.stat().st_mtime_ns
-        result = self.run_script(
-            self.install_script,
-            env=self.env(FAKE_MISE_WHICH_FAIL_TOOL="aqua:sharkdp/bat"),
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("failed verification; the previous installation was restored", result.stderr)
-        self.assertNotIn("left untouched", result.stderr.lower())
-        self.assertNotIn("Recovery required", result.stderr)
-        self.assertIn("pin a known working version", result.stderr)
-        self.assertIn("check network access and the upstream release", result.stderr.lower())
-        self.assertTrue(marker.is_file())
-        self.assertEqual(marker.read_text(), "keep broken install\n")
-        self.assertEqual(marker.stat().st_mtime_ns, before_mtime)
-        self.assertFalse(bat_path.joinpath("bat").exists())
-        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
-
     def test_install_success_with_missing_active_tool_fails_safely(self):
         self.create_all_binaries()
+        before = self.binary_snapshot()
         data = json.loads((self.fake_root / "ls.json").read_text())
         data["aqua:zellij-org/zellij"][0]["installed"] = False
         data["aqua:zellij-org/zellij"][0]["active"] = False
@@ -719,38 +600,53 @@ class CliInstallTests(FakeMiseFixture):
         self.assertIn("required dotfiles-managed tools are not active after install", result.stderr)
         self.assertIn("aqua:zellij-org/zellij", result.stderr)
         self.assertIn("Existing working installations were left untouched", result.stderr)
-        self.assertEqual(self.repair_install_calls(), [])
+        self.assertEqual(len(self.command_calls("install")), 1)
+        self.assert_no_repair_or_lookup_calls()
+        self.assertEqual(self.binary_snapshot(), before)
 
-    def test_registry_metadata_failure_and_missing_command_stop_safely(self):
+    def test_reshim_failure_preserves_installations_and_suggests_manual_command(self):
         self.create_all_binaries()
-        before = {
-            key: self.install_path(key, TOOLS[key][0]).joinpath(TOOLS[key][1]).read_bytes()
-            for key in TOOLS
-        }
+        before = self.binary_snapshot()
         result = self.run_script(
             self.install_script,
-            env=self.env(FAKE_MISE_REGISTRY_EXIT="12"),
+            env=self.env(FAKE_MISE_RESHIM_EXIT="31"),
         )
-        self.assertEqual(result.returncode, 12)
-        self.assertIn("could not read expected command metadata from Mise registry", result.stderr)
-        self.assertEqual(self.repair_install_calls(), [])
+        self.assertEqual(result.returncode, 31)
+        self.assertIn("failed to rebuild Mise shims", result.stderr)
+        self.assertIn("mise reshim", result.stderr)
+        self.assertEqual(len(self.command_calls("install")), 1)
+        self.assert_no_repair_or_lookup_calls()
+        self.assertEqual(self.binary_snapshot(), before)
 
+    def test_broken_shim_is_reported_without_reinstalling_or_replacing_tool(self):
+        self.create_all_binaries()
+        before = self.binary_snapshot()
         result = self.run_script(
             self.install_script,
-            env=self.env(FAKE_MISE_REGISTRY_MISSING_TOOL="aqua:sharkdp/bat"),
+            env=self.env(FAKE_MISE_RESHIM_BROKEN="1"),
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            "could not determine the expected command for managed tool aqua:sharkdp/bat",
-            result.stderr,
-        )
-        self.assertIn("pin a known working version", result.stderr)
-        self.assertEqual(self.repair_install_calls(), [])
-        for key, content in before.items():
-            self.assertEqual(
-                self.install_path(key, TOOLS[key][0]).joinpath(TOOLS[key][1]).read_bytes(),
-                content,
-            )
+        self.assertIn("does not point to the selected Mise executable", result.stderr)
+        self.assertIn("mise reshim", result.stderr)
+        self.assertEqual(len(self.command_calls("install")), 1)
+        self.assert_no_repair_or_lookup_calls()
+        self.assertEqual(self.binary_snapshot(), before)
+
+    def test_missing_shim_is_recreated_by_normal_reshim_without_reinstalling_tool(self):
+        self.create_all_binaries()
+        first = self.run_script(self.install_script)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = self.binary_snapshot()
+        shim = self.mise_data / "shims/zellij"
+        shim.unlink()
+        (self.fake_root / "calls.jsonl").unlink()
+        second = self.run_script(self.install_script)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertTrue(shim.is_symlink())
+        self.assertEqual(len(self.command_calls("install")), 1)
+        self.assertEqual(len(self.command_calls("reshim")), 1)
+        self.assert_no_repair_or_lookup_calls()
+        self.assertEqual(self.binary_snapshot(), before)
 
     def test_custom_mise_dirs_are_respected(self):
         custom_config = self.root / "custom config"
@@ -793,131 +689,6 @@ class CliInstallTests(FakeMiseFixture):
     def safe_key(key):
         return key.replace(":", "-").replace("/", "-")
 
-    def test_non_executable_target_is_repaired(self):
-        self.create_all_binaries()
-        zellij = self.install_path("aqua:zellij-org/zellij", "0.46.2") / "zellij"
-        zellij.chmod(0o644)
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Repairing incomplete Mise installation: aqua:zellij-org/zellij@0.46.2", result.stderr)
-        self.assertEqual(len(self.repair_install_calls()), 1)
-        self.assertEqual(zellij.read_text(), "repaired\n")
-        self.assertTrue(os.access(zellij, os.X_OK))
-
-    def test_working_symlink_is_accepted_without_repair(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        nested = bat_path / "payload"
-        nested.mkdir(parents=True)
-        payload = nested / "bat"
-        payload.write_text("real bat\n")
-        payload.chmod(0o755)
-        bat_path.joinpath("bat").symlink_to(payload)
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.repair_install_calls(), [])
-        self.assertTrue(bat_path.joinpath("bat").is_symlink())
-        self.assertEqual(payload.read_text(), "real bat\n")
-
-    def test_missing_shim_is_repaired_without_reinstalling_tool(self):
-        self.create_all_binaries()
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        shim = self.mise_data / "shims/zellij"
-        self.assertTrue(shim.is_symlink())
-        before = {}
-        for key in TOOLS:
-            binary = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
-            before[key] = (binary.read_bytes(), binary.stat().st_mtime_ns)
-        shim.unlink()
-        (self.fake_root / "calls.jsonl").unlink()
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(shim.is_symlink())
-        self.assertEqual(self.repair_install_calls(), [])
-        self.assertEqual(len(self.command_calls("install")), 1)
-        for key, (content, mtime) in before.items():
-            binary = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
-            self.assertEqual(binary.read_bytes(), content)
-            self.assertEqual(binary.stat().st_mtime_ns, mtime)
-
-    def test_broken_shim_fails_without_reinstalling_tool(self):
-        self.create_all_binaries()
-        before = {}
-        for key in TOOLS:
-            binary = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
-            before[key] = (binary.read_bytes(), binary.stat().st_mtime_ns)
-        result = self.run_script(
-            self.install_script,
-            env=self.env(FAKE_MISE_RESHIM_BROKEN="1"),
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not point to the selected Mise executable", result.stderr)
-        self.assertEqual(self.repair_install_calls(), [])
-        for key, (content, mtime) in before.items():
-            binary = self.install_path(key, TOOLS[key][0]) / TOOLS[key][1]
-            self.assertEqual(binary.read_bytes(), content)
-            self.assertEqual(binary.stat().st_mtime_ns, mtime)
-
-    def test_failed_repair_preserves_broken_installation(self):
-        cases = [
-            {"FAKE_MISE_STAGE_EXIT": "17"},
-            {"FAKE_MISE_STAGE_CREATE": "0"},
-        ]
-        for extra in cases:
-            with self.subTest(extra=extra):
-                self.temp.cleanup()
-                self.setUp()
-                self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-                bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-                bat_path.mkdir(parents=True, exist_ok=True)
-                marker = bat_path / "marker"
-                marker.write_text("keep me\n")
-                before_bytes = marker.read_bytes()
-                before_mtime = marker.stat().st_mtime_ns
-                result = self.run_script(self.install_script, env=self.env(**extra))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("existing installation was left untouched", result.stderr.lower())
-                self.assertIn("pin a known working version", result.stderr)
-                self.assertTrue(marker.is_file())
-                self.assertEqual(marker.read_bytes(), before_bytes)
-                self.assertEqual(marker.stat().st_mtime_ns, before_mtime)
-                self.assertFalse(bat_path.joinpath("bat").exists())
-
-    def test_repair_and_reshim_failures_propagate_status(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        bat_path.joinpath("README.md").write_text("docs only\n")
-        result = self.run_script(
-            self.install_script,
-            env=self.env(FAKE_MISE_STAGE_EXIT="29"),
-        )
-        self.assertEqual(result.returncode, 29)
-        self.assertIn("safe repair failed", result.stderr)
-        self.create_all_binaries()
-        result = self.run_script(
-            self.install_script,
-            env=self.env(FAKE_MISE_RESHIM_EXIT="31"),
-        )
-        self.assertEqual(result.returncode, 31)
-        self.assertIn("failed to rebuild Mise shims", result.stderr)
-
-    def test_duplicate_legacy_binary_warns_but_is_preserved(self):
-        self.create_all_binaries()
-        cargo_bin = self.home / ".cargo/bin"
-        cargo_bin.mkdir(parents=True)
-        legacy = cargo_bin / "starship"
-        legacy.write_text("legacy starship\n")
-        legacy.chmod(0o755)
-        env = self.env()
-        env["PATH"] = str(cargo_bin) + os.pathsep + env["PATH"]
-        result = self.run_script(self.install_script, env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"duplicate starship found at {legacy}", result.stderr)
-        self.assertIn("Mise remains selected", result.stderr)
-        self.assertEqual(legacy.read_text(), "legacy starship\n")
-
     def test_missing_mise_reports_error(self):
         env = self.env(DOTFILES_MISE_BIN=str(self.root / "missing-mise"))
         result = self.run_script(self.install_script, env=env)
@@ -934,132 +705,6 @@ class CliInstallTests(FakeMiseFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not owned", result.stderr)
         self.assertEqual(self.command_calls("install"), [])
-
-    def test_inactive_managed_entry_is_not_repaired_when_active_entry_is_healthy(self):
-        self.create_all_binaries()
-        data = json.loads((self.fake_root / "ls.json").read_text())
-        inactive = self.entry("aqua:sharkdp/bat", installed=True, version="0.26.0")
-        inactive["active"] = False
-        active = self.entry("aqua:sharkdp/bat", installed=True, version="0.27.0")
-        active["active"] = True
-        data["aqua:sharkdp/bat"] = [inactive, active]
-        (self.fake_root / "ls.json").write_text(json.dumps(data))
-        result = self.run_script(self.install_script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.repair_install_calls(), [])
-        self.assertNotIn("Repairing incomplete Mise installation", result.stderr)
-
-    def test_inactive_only_entry_is_never_staged_for_repair(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        data = json.loads((self.fake_root / "ls.json").read_text())
-        inactive = self.entry("aqua:sharkdp/bat", installed=True, version="0.27.0")
-        inactive["active"] = False
-        data["aqua:sharkdp/bat"] = [inactive]
-        (self.fake_root / "ls.json").write_text(json.dumps(data))
-        result = self.run_script(self.install_script)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.repair_install_calls(), [])
-        self.assertNotIn("Repairing incomplete Mise installation", result.stderr)
-
-    def test_failed_placement_with_successful_restore_reports_restored(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        marker = bat_path / "marker"
-        marker.write_text("keep broken install\n")
-        before_mtime = marker.stat().st_mtime_ns
-        shim_dir = self.make_mv_shim(fail_new=True)
-        env = self.env()
-        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
-        result = self.run_script(self.install_script, env=env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("previous installation was restored", result.stderr)
-        self.assertNotIn("left untouched", result.stderr)
-        self.assertNotIn("Recovery required", result.stderr)
-        self.assertTrue(marker.is_file())
-        self.assertEqual(marker.read_text(), "keep broken install\n")
-        self.assertEqual(marker.stat().st_mtime_ns, before_mtime)
-        self.assertFalse(bat_path.joinpath("bat").exists())
-        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
-        self.assertEqual(len(self.repair_install_calls()), 1)
-
-    def test_failed_placement_and_failed_restore_requires_recovery(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        marker = bat_path / "marker"
-        marker.write_text("keep broken install\n")
-        shim_dir = self.make_mv_shim(fail_new=True, fail_backup=True)
-        env = self.env()
-        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
-        result = self.run_script(self.install_script, env=env)
-        self.assertNotEqual(result.returncode, 0)
-        backups = list(self.install_root.rglob(".dotfiles-repair-backup.*"))
-        self.assertEqual(len(backups), 1)
-        backup = backups[0]
-        self.assertEqual((backup / "marker").read_text(), "keep broken install\n")
-        self.assertIn("Recovery required", result.stderr)
-        self.assertIn(str(backup), result.stderr)
-        self.assertIn(str(bat_path), result.stderr)
-        self.assertNotIn("left untouched", result.stderr)
-        self.assertIn("move", result.stderr.lower())
-        self.assertFalse(bat_path.exists())
-        self.assertEqual(len(self.repair_install_calls()), 1)
-
-    def test_post_swap_verification_failure_with_failed_restore_requires_recovery(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        marker = bat_path / "marker"
-        marker.write_text("keep broken install\n")
-        shim_dir = self.make_mv_shim(fail_backup=True)
-        env = self.env(FAKE_MISE_WHICH_FAIL_TOOL="aqua:sharkdp/bat")
-        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
-        result = self.run_script(self.install_script, env=env)
-        self.assertNotEqual(result.returncode, 0)
-        backups = list(self.install_root.rglob(".dotfiles-repair-backup.*"))
-        self.assertEqual(len(backups), 1)
-        backup = backups[0]
-        self.assertEqual((backup / "marker").read_text(), "keep broken install\n")
-        self.assertIn("Recovery required", result.stderr)
-        self.assertIn(str(backup), result.stderr)
-        self.assertIn(str(bat_path), result.stderr)
-        self.assertNotIn("left untouched", result.stderr)
-        self.assertIn("move", result.stderr.lower())
-        self.assertFalse(bat_path.exists())
-        self.assertEqual(len(self.repair_install_calls()), 1)
-
-    def test_repair_attempts_are_bounded_when_verification_fails_again(self):
-        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
-        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
-        bat_path.mkdir(parents=True, exist_ok=True)
-        bat_path.joinpath("marker").write_text("keep broken install\n")
-        result = self.run_script(
-            self.install_script,
-            env=self.env(FAKE_MISE_WHICH_FAIL_REAL_FROM_CALL="3"),
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(self.repair_install_calls()), 1)
-        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
-        self.assertIn("refusing repeated repair attempts", result.stderr)
-        self.assertTrue(bat_path.joinpath("bat").is_file())
-        self.assertFalse(bat_path.joinpath("marker").exists())
-
-    def make_mv_shim(self, fail_new=False, fail_backup=False):
-        shim_dir = self.root / "mv-shim"
-        shim_dir.mkdir(exist_ok=True)
-        real_mv = shutil.which("mv")
-        lines = ["#!/bin/sh", 'source="$1"', "case \"$source\" in"]
-        if fail_new:
-            lines.append('  *".dotfiles-repair-new."*) exit 61 ;;')
-        if fail_backup:
-            lines.append('  *".dotfiles-repair-backup."*) exit 62 ;;')
-        lines.append("esac")
-        lines.append(f"exec {shlex.quote(real_mv)} \"$@\"")
-        path = shim_dir / "mv"
-        path.write_text("\n".join(lines) + "\n")
-        path.chmod(0o755)
-        return shim_dir
 
 
 class MiseSelectionTests(unittest.TestCase):
@@ -1082,65 +727,6 @@ class MiseSelectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
 
-    def test_active_entries_distinguishes_installed_and_explicit_active_false(self):
-        inactive = {
-            "version": "0.25.0",
-            "install_path": "/tmp/test",
-            "source": {"path": "/owned"},
-            "installed": True,
-            "active": False,
-        }
-        self.assertEqual(self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [inactive]}), [])
-        active = dict(inactive, active=True)
-        self.assertEqual(
-            self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [active]}),
-            ["aqua:sharkdp/bat\t0.25.0\t/tmp/test"],
-        )
-
-    def test_active_entries_treats_absent_active_as_active_for_compatibility(self):
-        entry = {
-            "version": "0.25.0",
-            "install_path": "/tmp/test",
-            "source": {"path": "/owned"},
-            "installed": True,
-        }
-        self.assertEqual(
-            self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [entry]}),
-            ["aqua:sharkdp/bat\t0.25.0\t/tmp/test"],
-        )
-        entry["active"] = None
-        self.assertEqual(self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [entry]}), [])
-
-    def test_active_entries_selects_only_active_versions_from_mixed_entries(self):
-        inactive = {
-            "version": "0.25.0",
-            "install_path": "/tmp/old",
-            "source": {"path": "/owned"},
-            "installed": True,
-            "active": False,
-        }
-        active = {
-            "version": "0.27.0",
-            "install_path": "/tmp/current",
-            "source": {"path": "/owned"},
-            "installed": True,
-            "active": True,
-        }
-        uninstalled = {
-            "version": "0.28.0",
-            "install_path": "/tmp/next",
-            "source": {"path": "/owned"},
-            "installed": False,
-            "active": True,
-        }
-        self.assertEqual(
-            self.lib_output(
-                "dotfiles_mise_active_entries_tsv",
-                {"aqua:sharkdp/bat": [inactive, active, uninstalled]},
-            ),
-            ["aqua:sharkdp/bat\t0.27.0\t/tmp/current"],
-        )
-
     def test_managed_keys_selects_only_active_managed_entries(self):
         inactive = {
             "version": "0.25.0",
@@ -1159,6 +745,12 @@ class MiseSelectionTests(unittest.TestCase):
             "source": {"path": "/owned"},
             "installed": True,
         }
+        uninstalled = {
+            "version": "0.29.0",
+            "source": {"path": "/owned"},
+            "installed": False,
+            "active": True,
+        }
         self.assertEqual(
             self.lib_output("dotfiles_mise_managed_keys", {"aqua:sharkdp/bat": [inactive]}),
             [],
@@ -1168,7 +760,7 @@ class MiseSelectionTests(unittest.TestCase):
             ["aqua:sharkdp/bat"],
         )
         self.assertEqual(
-            self.lib_output("dotfiles_mise_managed_keys", {"aqua:sharkdp/bat": [inactive, absent_active]}),
+            self.lib_output("dotfiles_mise_managed_keys", {"aqua:sharkdp/bat": [uninstalled, absent_active]}),
             ["aqua:sharkdp/bat"],
         )
         self.assertEqual(
@@ -1206,23 +798,33 @@ class MigrationStaticTests(unittest.TestCase):
             },
         )
 
-    def test_cli_helpers_share_mise_library_and_use_mise_json_metadata(self):
+    def test_cli_helpers_share_minimal_mise_library_without_command_metadata(self):
         library = (ROOT / "bin/dotfiles-mise-lib.sh").read_text()
+        install = (ROOT / "bin/dotfiles-cli-install").read_text()
         self.assertIn("config ls --json", library)
-        self.assertIn("registry --json", library)
-        self.assertNotIn("awk", library)
+        self.assertIn("ls --global --json", install)
+        for forbidden in (
+            "registry --json",
+            "which --tool",
+            "dotfiles_mise_expected_commands_tsv",
+            "dotfiles_command_for_tool",
+            "repair_managed_tool",
+            "validate_managed_command",
+            "repair_restored_error",
+            "repair_recovery_error",
+            ".dotfiles-repair",
+            "awk",
+        ):
+            self.assertNotIn(forbidden, library)
+            self.assertNotIn(forbidden, install)
         for name in ("dotfiles-cli-install", "dotfiles-cli-update"):
             helper = (ROOT / "bin" / name).read_text()
             self.assertIn("dotfiles-mise-lib.sh", helper)
             self.assertIn("dotfiles_init_env", helper)
-            self.assertNotIn("awk", helper)
+            self.assertIn("dotfiles_prepare_cli_environment", helper)
             self.assertNotIn("normalize_abs()", helper)
             self.assertNotIn("version_ge()", helper)
             self.assertNotIn("find_mise()", helper)
-        install = (ROOT / "bin/dotfiles-cli-install").read_text()
-        self.assertIn("dotfiles_mise_expected_commands_tsv", install)
-        self.assertIn("validate_managed_command", install)
-        self.assertIn("repair_managed_tool", install)
 
     def test_no_compilation_resolver_or_forced_reinstall_paths_remain(self):
         files = [
