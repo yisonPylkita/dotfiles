@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+	printf 'Usage: %s [--dry-run]\n' "$0" >&2
+}
+
+dry_run=false
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--dry-run|-n)
+			dry_run=true
+			shift
+			;;
+		--help|-h)
+			printf 'Usage: %s [--dry-run]\n' "$0"
+			exit 0
+			;;
+		*)
+			usage
+			exit 2
+			;;
+	esac
+done
+
+: "${HOME:?HOME must be set}"
+
+resolve_script_dir() {
+	local source="${BASH_SOURCE[0]}"
+	local directory
+	while [[ -L "$source" ]]; do
+		directory="$(cd -P "$(dirname "$source")" && pwd)"
+		source="$(readlink "$source")"
+		case "$source" in
+			/*) ;;
+			*) source="$directory/$source" ;;
+		esac
+	done
+	cd -P "$(dirname "$source")" && pwd
+}
+
+repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
+source "$repo_dir/bin/dotfiles-mise-lib.sh"
+dotfiles_init_env "$repo_dir"
+dotfiles_prepare_cli_environment update || exit 1
+mise_bin="$DOTFILES_MISE_SELECTED_BIN"
+
+canonical_target="$(dotfiles_canonical_target "$DOTFILES_MISE_CONFIG_FILE")"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-update.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+
+ls_status=0
+ls_json="$("$mise_bin" -C "$scratch" ls --global --json)" || ls_status=$?
+if ((ls_status != 0)); then
+	printf 'Error: could not read global Mise tool state with %s (exit %s).\n' "$mise_bin" "$ls_status" >&2
+	exit "$ls_status"
+fi
+
+managed_tools="$(printf '%s\n' "$ls_json" | dotfiles_mise_managed_keys \
+	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
+if [[ -z "$managed_tools" ]]; then
+	printf 'Error: no dotfiles-managed tools found in %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
+	exit 1
+fi
+
+set -- -C "$scratch" upgrade --global
+if [[ "$dry_run" == true ]]; then
+	set -- "$@" --dry-run
+fi
+while IFS= read -r tool; do
+	[[ -n "$tool" ]] || continue
+	set -- "$@" "$tool"
+done <<< "$managed_tools"
+
+update_status=0
+"$mise_bin" "$@" || update_status=$?
+exit "$update_status"

@@ -11,6 +11,10 @@ while (( $# > 0 )); do
 			full_setup=true
 			shift
 			;;
+		--rollback)
+			printf 'Error: --rollback has been retired; restore backed-up files manually as described in README.md.\n' >&2
+			exit 64
+			;;
 		--help|-h)
 			printf 'Usage: setup-config.sh [--gui]\n'
 			printf '  --gui          Include editor, AI, browser, and GUI configuration.\n'
@@ -27,6 +31,7 @@ home_dir="$(cd -P "$HOME" && pwd -P)"
 config_home="${XDG_CONFIG_HOME:-$home_dir/.config}"
 state_home="${XDG_STATE_HOME:-$home_dir/.local/state}"
 zsh_dir="${ZDOTDIR:-$home_dir}"
+mise_config_dir="${MISE_CONFIG_DIR:-$config_home/mise}"
 
 if [[ "$config_home" != /* ]]; then
 	config_home="$home_dir/.config"
@@ -36,6 +41,9 @@ if [[ "$state_home" != /* ]]; then
 fi
 if [[ "$zsh_dir" != /* ]]; then
 	zsh_dir="$(pwd -P)/$zsh_dir"
+fi
+if [[ "$mise_config_dir" != /* ]]; then
+	mise_config_dir="$config_home/mise"
 fi
 
 reject_parent_components() {
@@ -50,6 +58,7 @@ reject_parent_components() {
 reject_parent_components "$config_home"
 reject_parent_components "$state_home"
 reject_parent_components "$zsh_dir"
+reject_parent_components "$mise_config_dir"
 
 link_sources=()
 link_targets=()
@@ -79,11 +88,14 @@ add_empty "$home_dir/.zshenv_local"
 add_empty "$home_dir/.config/dotfiles/setup.local.bash"
 
 if [[ "$full_setup" == true ]]; then
-	add_link "$repo_dir/bin/cargo-binstall-latest" "$home_dir/.local/bin/cargo-binstall-latest"
+	add_link "$repo_dir/bin/dotfiles-cli-install" "$home_dir/.local/bin/dotfiles-cli-install"
+	add_link "$repo_dir/bin/dotfiles-cli-update" "$home_dir/.local/bin/dotfiles-cli-update"
+	add_link "$repo_dir/bin/dotfiles-rustup-update" "$home_dir/.local/bin/dotfiles-rustup-update"
 	add_link "$repo_dir/bin/dotfiles-rust-update" "$home_dir/.local/bin/dotfiles-rust-update"
 	add_link "$repo_dir/bin/dotfiles-ai-build" "$home_dir/.local/bin/dotfiles-ai-build"
 	add_link "$repo_dir/bin/rustup-report" "$home_dir/.local/bin/rustup-report"
 	add_link "$repo_dir/bin/zellij-fork" "$home_dir/.local/bin/zellij-fork"
+	add_link "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" "$mise_config_dir/conf.d/00-dotfiles.toml"
 	add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
 	add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
 	add_link "$repo_dir/nvim/init.vim" "$home_dir/.vimrc"
@@ -144,6 +156,8 @@ canonicalize_target() {
 
 canonicalize_target "$state_home/dotfiles/managed-links.tsv"
 managed_manifest="$NORMALIZED_TARGET"
+canonicalize_target "$state_home/dotfiles/profile"
+profile_file="$NORMALIZED_TARGET"
 previous_links=()
 if [[ -f "$managed_manifest" ]]; then
 	while IFS= read -r previous_link; do
@@ -156,7 +170,7 @@ if [[ "$full_setup" == true ]]; then
 	ai_generated_file="$config_home/ai/AGENTS.md"
 	canonicalize_target "$ai_generated_file"
 	ai_generated_file="$NORMALIZED_TARGET"
-	if [[ ! -f "$repo_dir/ai/AGENTS.md" || ! -x "$repo_dir/bin/dotfiles-ai-build" ]]; then
+	if [[ "$full_setup" == true ]] && { [[ ! -f "$repo_dir/ai/AGENTS.md" ]] || [[ ! -x "$repo_dir/bin/dotfiles-ai-build" ]]; }; then
 		printf 'Error: AI instruction sources are missing from %s\n' "$repo_dir" >&2
 		exit 1
 	fi
@@ -190,9 +204,26 @@ for ((i = 0; i < ${#link_sources[@]}; i++)); do
 		printf 'Error: refusing to replace directory: %s\n' "$canonical_target" >&2
 		exit 1
 	fi
+	if [[ "$full_setup" == true && "$source" == "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" ]]; then
+		if [[ -e "$canonical_target" || -L "$canonical_target" ]]; then
+			if [[ ! -L "$canonical_target" || "$(readlink "$canonical_target" 2>/dev/null || true)" != "$source" ]]; then
+				printf 'Error: refusing to replace unrelated existing Mise fragment: %s\n' "$canonical_target" >&2
+				exit 1
+			fi
+		fi
+	fi
 	canonical_link_targets+=("$canonical_target")
 	all_targets+=("$canonical_target")
 done
+
+read_mode() {
+	local mode
+	if mode="$(stat -f '%Lp' "$1" 2>/dev/null)" && [[ "$mode" =~ ^[0-7]+$ ]]; then
+		printf '%s\n' "$mode"
+	else
+		stat -c '%a' "$1"
+	fi
+}
 
 for ((i = 0; i < ${#seed_sources[@]}; i++)); do
 	source="${seed_sources[$i]}"
@@ -301,15 +332,6 @@ append_manifest() {
 	printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$backup_dir/manifest.tsv"
 }
 
-read_mode() {
-	local mode
-	if mode="$(stat -f '%Lp' "$1" 2>/dev/null)" && [[ "$mode" =~ ^[0-7]+$ ]]; then
-		printf '%s\n' "$mode"
-	else
-		stat -c '%a' "$1"
-	fi
-}
-
 snapshot_private_entry() {
 	local source="$1"
 	local destination="$backup_dir/private/${source#/}"
@@ -369,7 +391,7 @@ write_managed_links() {
 	mv -f "$temp_file" "$managed_manifest"
 }
 
-rollback() {
+undo_incomplete_setup() {
 	local status=$?
 	local index target source backup seed mode
 	local restore_failed=false
@@ -421,7 +443,7 @@ rollback() {
 	exit "$status"
 }
 
-trap rollback EXIT
+trap undo_incomplete_setup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -510,6 +532,15 @@ if ! prune_managed_links; then
 	printf 'Warning: some stale managed links could not be removed.\n' >&2
 fi
 write_managed_links
+ensure_directory "${profile_file%/*}"
+profile_temp="$(mktemp "${profile_file}.XXXXXX")"
+if [[ "$full_setup" == true ]]; then
+	printf 'full\n' > "$profile_temp"
+else
+	printf 'minimal\n' > "$profile_temp"
+fi
+chmod 600 "$profile_temp"
+mv -f "$profile_temp" "$profile_file"
 printf 'Configuration links point to %s\n' "$repo_dir"
 if [[ -n "$backup_dir" ]]; then
 	printf 'Backups stored under %s\n' "$backup_dir"

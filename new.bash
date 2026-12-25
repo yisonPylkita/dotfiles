@@ -12,8 +12,8 @@
 #   macOS: Homebrew
 #   Ubuntu: apt
 # Node uses the system LTS unless it is too old for the current tools; in
-# that case fnm installs a newer LTS. Rust tools are installed as prebuilt
-# binaries through cargo-binstall, never compiled locally.
+# that case fnm installs a newer LTS. Rust is managed by rustup, and the six
+# interactive CLI tools are prebuilt Mise-managed binaries.
 #
 # Usage:
 #   bash new.bash
@@ -60,6 +60,13 @@ export DEBIAN_FRONTEND=noninteractive
 
 RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
+OPTIONAL_FAILURE_LABELS=()
+OPTIONAL_FAILURE_RETRIES=()
+
+record_optional_failure() {
+	OPTIONAL_FAILURE_LABELS+=("$1")
+	OPTIONAL_FAILURE_RETRIES+=("$2")
+}
 
 get_system_type() {
 	if [[ $(uname) == "Darwin" ]]; then
@@ -182,6 +189,239 @@ ensure_apt_packages() {
 	fi
 }
 
+MISE_MIN_VERSION="2026.12.0"
+MISE_SYSTEM_BIN="${DOTFILES_MISE_SYSTEM_BIN:-/usr/bin/mise}"
+MISE_APT_KEYRING_PATH="${DOTFILES_MISE_APT_KEYRING:-/etc/apt/keyrings/mise-archive-keyring.asc}"
+MISE_APT_SOURCE_PATH="${DOTFILES_MISE_APT_SOURCE:-/etc/apt/sources.list.d/mise.list}"
+MISE_APT_SIGNER_SHA256="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
+MISE_BIN=''
+MISE_FOUND_VERSION=''
+
+file_sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	else
+		shasum -a 256 "$1" | awk '{print $1}'
+	fi
+}
+
+version_ge() {
+	local have="$1"
+	local want="$2"
+	local h1 h2 h3 w1 w2 w3
+	IFS=. read -r h1 h2 h3 <<< "$have"
+	IFS=. read -r w1 w2 w3 <<< "$want"
+	h1=$((10#${h1:-0}))
+	h2=$((10#${h2:-0}))
+	h3=$((10#${h3:-0}))
+	w1=$((10#${w1:-0}))
+	w2=$((10#${w2:-0}))
+	w3=$((10#${w3:-0}))
+	if ((h1 != w1)); then
+		((h1 > w1))
+		return
+	fi
+	if ((h2 != w2)); then
+		((h2 > w2))
+		return
+	fi
+	((h3 >= w3))
+}
+
+mise_is_compatible() {
+	local candidate="$1"
+	local output version help_output
+	[[ -x "$candidate" ]] || return 1
+	output="$("$candidate" --version 2>/dev/null || true)"
+	version="${output%% *}"
+	version="${version#v}"
+	[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+	version_ge "$version" "$MISE_MIN_VERSION" || return 1
+	help_output="$("$candidate" upgrade --help 2>/dev/null || true)"
+	case "$help_output" in
+		*--global*) ;;
+		*) return 1 ;;
+	esac
+	case "$help_output" in
+		*--dry-run*) ;;
+		*) return 1 ;;
+	esac
+	MISE_FOUND_VERSION="$version"
+	return 0
+}
+
+find_existing_mise() {
+	local candidate
+	local old_ifs
+	MISE_FOUND_VERSION=''
+	if [[ "${DOTFILES_MISE_SEARCH_PATHS+set}" == set ]]; then
+		old_ifs="$IFS"
+		IFS=:
+		for candidate in $DOTFILES_MISE_SEARCH_PATHS; do
+			IFS="$old_ifs"
+			if [[ -n "$candidate" && -x "$candidate" ]] && mise_is_compatible "$candidate"; then
+				MISE_BIN="$candidate"
+				return 0
+			fi
+			IFS=:
+		done
+		IFS="$old_ifs"
+		return 1
+	fi
+	candidate="$(command -v mise 2>/dev/null || true)"
+	if [[ -n "$candidate" ]] && mise_is_compatible "$candidate"; then
+		MISE_BIN="$candidate"
+		return 0
+	fi
+	for candidate in \
+		/opt/homebrew/bin/mise \
+		/usr/local/bin/mise \
+		/home/linuxbrew/.linuxbrew/bin/mise \
+		"$MISE_SYSTEM_BIN" \
+		"$HOME/.local/bin/mise" \
+		"$HOME/.cargo/bin/mise"; do
+		if [[ -n "$candidate" && -x "$candidate" ]] && mise_is_compatible "$candidate"; then
+			MISE_BIN="$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+ensure_mise_apt_repo() {
+	local source_line="deb [signed-by=$MISE_APT_KEYRING_PATH] https://mise.jdx.dev/deb stable main"
+	local source_ok=false
+	local key_ok=false
+	local changed=false
+	local actual_hash source_content tmpdir
+	if [[ -f "$MISE_APT_SOURCE_PATH" ]]; then
+		source_content="$(cat "$MISE_APT_SOURCE_PATH" 2>/dev/null || true)"
+		if [[ "$source_content" != "$source_line" ]]; then
+			printf 'Error: existing Mise APT source differs from expected: %s\n' "$MISE_APT_SOURCE_PATH" >&2
+			printf 'Expected: %s\n' "$source_line" >&2
+			return 1
+		fi
+		source_ok=true
+	fi
+	if [[ -f "$MISE_APT_KEYRING_PATH" ]]; then
+		actual_hash="$(file_sha256 "$MISE_APT_KEYRING_PATH" 2>/dev/null || true)"
+		if [[ "$actual_hash" != "$MISE_APT_SIGNER_SHA256" ]]; then
+			printf 'Error: existing Mise APT keyring does not match the expected checksum: %s\n' "$MISE_APT_KEYRING_PATH" >&2
+			return 1
+		fi
+		key_ok=true
+	fi
+	if [[ "$source_ok" == true && "$key_ok" == true ]]; then
+		return 0
+	fi
+	tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-mise-apt.XXXXXX")"
+	if [[ "$key_ok" != true ]]; then
+		if ! curl -fsSL https://mise.jdx.dev/gpg-key.pub -o "$tmpdir/mise-archive-keyring.asc"; then
+			printf 'Error: failed to download the Mise APT signing key.\n' >&2
+			rm -rf "$tmpdir"
+			return 1
+		fi
+		actual_hash="$(file_sha256 "$tmpdir/mise-archive-keyring.asc" 2>/dev/null || true)"
+		if [[ "$actual_hash" != "$MISE_APT_SIGNER_SHA256" ]]; then
+			printf 'Error: downloaded Mise APT signing key failed SHA-256 verification.\n' >&2
+			rm -rf "$tmpdir"
+			return 1
+		fi
+		if ! sudo mkdir -p "$(dirname "$MISE_APT_KEYRING_PATH")" || \
+			! sudo install -m 0644 "$tmpdir/mise-archive-keyring.asc" "$MISE_APT_KEYRING_PATH"; then
+			printf 'Error: failed to install the Mise APT signing key at %s.\n' "$MISE_APT_KEYRING_PATH" >&2
+			rm -rf "$tmpdir"
+			return 1
+		fi
+		changed=true
+	fi
+	if [[ "$source_ok" != true ]]; then
+		printf '%s\n' "$source_line" > "$tmpdir/mise.list"
+		if ! sudo mkdir -p "$(dirname "$MISE_APT_SOURCE_PATH")" || \
+			! sudo install -m 0644 "$tmpdir/mise.list" "$MISE_APT_SOURCE_PATH"; then
+			printf 'Error: failed to install the Mise APT source at %s.\n' "$MISE_APT_SOURCE_PATH" >&2
+			rm -rf "$tmpdir"
+			return 1
+		fi
+		changed=true
+	fi
+	rm -rf "$tmpdir"
+	if [[ "$changed" == true ]]; then
+		if ! sudo apt-get update; then
+			printf 'Error: apt-get update failed after adding the Mise APT repository.\n' >&2
+			return 1
+		fi
+		APT_INDEXES_REFRESHED=true
+	fi
+	return 0
+}
+
+ensure_mise_linux() {
+	if find_existing_mise; then
+		printf 'Using Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+		return 0
+	fi
+	ensure_mise_apt_repo || return 1
+	if ! apt_package_installed mise || [[ ! -x "$MISE_SYSTEM_BIN" ]] || ! mise_is_compatible "$MISE_SYSTEM_BIN"; then
+		refresh_apt_indexes_if_needed
+		sudo apt-get install -y mise
+	fi
+	if [[ -x "$MISE_SYSTEM_BIN" ]] && mise_is_compatible "$MISE_SYSTEM_BIN"; then
+		MISE_BIN="$MISE_SYSTEM_BIN"
+	elif find_existing_mise; then
+		:
+	else
+		printf 'Error: installed Mise is not compatible (requires >= %s).\n' "$MISE_MIN_VERSION" >&2
+		return 1
+	fi
+	printf 'Installed Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+}
+
+ensure_mise_macos() {
+	if find_existing_mise; then
+		printf 'Using Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+		return 0
+	fi
+	if brew_formula_installed mise; then
+		"$BREW_BIN" upgrade --force-bottle mise
+	else
+		"$BREW_BIN" install --force-bottle mise
+	fi
+	local prefix candidate
+	prefix="$("$BREW_BIN" --prefix mise 2>/dev/null || true)"
+	candidate=''
+	if [[ -n "$prefix" && -x "$prefix/bin/mise" ]]; then
+		candidate="$prefix/bin/mise"
+	fi
+	if [[ -z "$candidate" ]]; then
+		if find_existing_mise; then
+			candidate="$MISE_BIN"
+		fi
+	fi
+	if [[ -z "$candidate" ]] || ! mise_is_compatible "$candidate"; then
+		printf 'Error: Homebrew did not provide a compatible Mise (>= %s) at %s.\n' "$MISE_MIN_VERSION" "${candidate:-unknown}" >&2
+		return 1
+	fi
+	MISE_BIN="$candidate"
+	printf 'Installed Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+}
+
+ensure_mise() {
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		ensure_mise_macos
+	else
+		ensure_mise_linux
+	fi
+	local resolved
+	resolved="$(command -v mise 2>/dev/null || true)"
+	if [[ -n "$resolved" && "$resolved" != "$MISE_BIN" ]] && ! mise_is_compatible "$resolved"; then
+		printf 'Error: incompatible mise at %s shadows supported Mise at %s; update or remove the older copy.\n' "$resolved" "$MISE_BIN" >&2
+		return 1
+	fi
+	export DOTFILES_MISE_BIN="$MISE_BIN"
+	return 0
+}
+
 if [[ $SYSTEM_TYPE == U* ]]; then
 	echo "${BLUE}Ensuring basic system packages (apt)${RESTORE}"
 	ensure_apt_packages \
@@ -197,6 +437,8 @@ if [[ $SYSTEM_TYPE == U* ]]; then
 		if ! ensure_apt_packages ghostty; then
 			echo "${BLUE}Ghostty is unavailable in apt; skipping.${RESTORE}"
 		fi
+		echo "${BLUE}Ensuring Mise${RESTORE}"
+		ensure_mise
 	fi
 elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	ensure_homebrew
@@ -205,10 +447,11 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	if [[ "$GUI_SETUP" == true ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
-			neovim fzf git-lfs python node fnm direnv uv \
-			cargo-binstall opencode
+			neovim fzf git-lfs python node fnm direnv uv
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
+		echo "${BLUE}Ensuring Mise${RESTORE}"
+		ensure_mise
 	fi
 fi
 
@@ -253,9 +496,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 			npm install --global "$1"
 		fi
 	}
-	if [[ $SYSTEM_TYPE == U* ]] && ! command -v opencode >/dev/null 2>&1; then
-		ensure_npm_global @opencode/cli
-	fi
 
 	if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
 		echo "${BLUE}Installing uv through pipx${RESTORE}"
@@ -277,12 +517,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 	fi
 	# Stable is the default; other installed toolchains are kept and reported.
 	"$HOME/.cargo/bin/rustup" default stable
-
-	if [[ $SYSTEM_TYPE == U* ]] && ! command -v cargo-binstall >/dev/null 2>&1; then
-		echo "${BLUE}Installing cargo-binstall (prebuilt)${RESTORE}"
-		curl -L --proto '=https' --tlsv1.2 -sSf \
-			https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-	fi
 fi
 
 echo "${BLUE}Setting up dotfiles${RESTORE}"
@@ -327,24 +561,52 @@ else
 fi
 
 if [[ "$GUI_SETUP" == true ]]; then
+	echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
+	export DOTFILES_MISE_BIN="$MISE_BIN"
+	cli_status=0
+	"$DOTFILES_DIR/bin/dotfiles-cli-install" || cli_status=$?
+	if ((cli_status != 0)); then
+		printf 'Error: required Mise-managed CLI provisioning failed (exit %s).\n' "$cli_status" >&2
+		exit "$cli_status"
+	fi
 	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
-	bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup"
-	echo "${BLUE}Installing Rust CLI tools (prebuilt only)${RESTORE}"
-	ensure_rust_cli() {
-		local crate="$1"
-		local binary="$2"
-		if ! command -v "$binary" >/dev/null 2>&1; then
-			"$HOME/.local/bin/cargo-binstall-latest" "$crate"
+	opencode_install_status=0
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		opencode_install_retry='brew install opencode'
+	else
+		opencode_install_retry='npm install --global @opencode/cli'
+	fi
+	if ! command -v opencode >/dev/null 2>&1; then
+		if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+			"$BREW_BIN" install opencode || opencode_install_status=$?
+		else
+			ensure_npm_global @opencode/cli || opencode_install_status=$?
 		fi
-	}
-	while IFS=' ' read -r crate binary; do
-		[[ -n "$crate" ]] || continue
-		ensure_rust_cli "$crate" "$binary"
-	done < <("$HOME/.local/bin/dotfiles-rust-update" --list)
-
-	if [[ -x "$HOME/.local/bin/rustup-report" ]]; then
-		echo "${BLUE}Rust toolchain disk usage${RESTORE}"
-		"$HOME/.local/bin/rustup-report"
+	fi
+	opencode_setup_retry="bash \"$DOTFILES_DIR/bin/dotfiles-opencode-setup\""
+	if ((opencode_install_status != 0)); then
+		if command -v opencode >/dev/null 2>&1; then
+			record_optional_failure "OpenCode CLI installation" "$opencode_install_retry"
+			opencode_setup_status=0
+			bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup" || opencode_setup_status=$?
+			if ((opencode_setup_status != 0)); then
+				record_optional_failure "OpenCode browser tools setup" "$opencode_setup_retry"
+			fi
+		else
+			record_optional_failure \
+				"OpenCode CLI installation and browser tools setup" \
+				"$opencode_install_retry && $opencode_setup_retry"
+		fi
+	elif command -v opencode >/dev/null 2>&1; then
+		opencode_setup_status=0
+		bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup" || opencode_setup_status=$?
+		if ((opencode_setup_status != 0)); then
+			record_optional_failure "OpenCode browser tools setup" "$opencode_setup_retry"
+		fi
+	else
+		record_optional_failure \
+			"OpenCode CLI installation" \
+			"$opencode_install_retry && $opencode_setup_retry"
 	fi
 fi
 
@@ -436,6 +698,19 @@ if [[ "$SSH_BOOTSTRAP_NEEDED" == "true" && "$SSH_WAS_AVAILABLE" == "false" ]]; t
 	echo "${BLUE}  ➡️  Add it to GitHub: https://github.com/settings/ssh/new${RESTORE}"
 	echo "${BLUE}  🔗 Or manage all keys at:  https://github.com/settings/keys${RESTORE}"
 	echo "${BLUE}============================================${RESTORE}"
+fi
+
+if (( ${#OPTIONAL_FAILURE_LABELS[@]} > 0 )); then
+	{
+		printf '\n%sCore setup completed, but optional steps failed:%s\n' "$BLUE" "$RESTORE"
+		for ((failure_index = 0; failure_index < ${#OPTIONAL_FAILURE_LABELS[@]}; failure_index++)); do
+			printf '  - %s\n    Retry: %s\n' \
+				"${OPTIONAL_FAILURE_LABELS[$failure_index]}" \
+				"${OPTIONAL_FAILURE_RETRIES[$failure_index]}"
+		done
+		printf 'Fix the failed optional step(s) and run the retry command(s) above.\n'
+	} >&2
+	exit 1
 fi
 
 echo "${BLUE}All done. Type 'zsh' to launch your shell.${RESTORE}"

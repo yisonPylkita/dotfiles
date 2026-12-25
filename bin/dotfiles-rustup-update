@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+	printf 'Usage: %s\n' "$0" >&2
+	exit 2
+fi
+case "${1:-}" in
+	'' ) ;;
+	--help|-h)
+		printf 'Usage: %s\n' "$0"
+		exit 0
+		;;
+	*)
+		printf 'Usage: %s\n' "$0" >&2
+		exit 2
+		;;
+esac
+
+: "${HOME:?HOME must be set}"
+CARGO_HOME="$HOME/.cargo"
+RUSTUP_HOME="$HOME/.rustup"
+CARGO_INSTALL_ROOT="$HOME/.cargo"
+export CARGO_HOME RUSTUP_HOME CARGO_INSTALL_ROOT
+unset RUSTUP_TOOLCHAIN
+PATH="$CARGO_HOME/bin:$HOME/.local/bin:${PATH:-}"
+export PATH
+cd "$HOME"
+
+rustup_bin="$CARGO_HOME/bin/rustup"
+if [[ ! -x "$rustup_bin" ]]; then
+	printf 'Error: rustup is not installed at %s. Run setup --gui or install rustup first.\n' "$rustup_bin" >&2
+	exit 1
+fi
+
+exec "$rustup_bin" update stable

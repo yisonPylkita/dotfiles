@@ -45,6 +45,17 @@ class SetupConfigTests(unittest.TestCase):
             self.fail(result.stdout + result.stderr)
         return result
 
+    def snapshot_paths(self, paths):
+        result = {}
+        for path in paths:
+            if path.is_symlink():
+                result[path] = ("link", os.readlink(path))
+            elif path.exists():
+                result[path] = ("file", path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+            else:
+                result[path] = ("absent",)
+        return result
+
     def test_first_install_and_rerun_are_idempotent(self):
         first = self.run_helper("--gui")
         links = {
@@ -55,12 +66,15 @@ class SetupConfigTests(unittest.TestCase):
             self.home / ".local/bin/zellij-fork": ROOT / "bin/zellij-fork",
             self.home / ".config/nvim/init.vim": ROOT / "nvim/init.vim",
             self.home / ".vimrc": ROOT / "nvim/init.vim",
-            self.home / ".local/bin/cargo-binstall-latest": ROOT / "bin/cargo-binstall-latest",
+            self.home / ".config/mise/conf.d/00-dotfiles.toml": (
+                ROOT / ".config/mise/conf.d/00-dotfiles.toml"
+            ),
+            self.home / ".local/bin/dotfiles-cli-install": ROOT / "bin/dotfiles-cli-install",
+            self.home / ".local/bin/dotfiles-cli-update": ROOT / "bin/dotfiles-cli-update",
+            self.home / ".local/bin/dotfiles-rustup-update": ROOT / "bin/dotfiles-rustup-update",
+            self.home / ".local/bin/dotfiles-rust-update": ROOT / "bin/dotfiles-rust-update",
         }
         links[self.home / ".local/bin/rustup-report"] = ROOT / "bin/rustup-report"
-        rust_update = ROOT / "bin/dotfiles-rust-update"
-        if rust_update.exists():
-            links[self.home / ".local/bin/dotfiles-rust-update"] = rust_update
         links[self.home / ".local/bin/dotfiles-ai-build"] = ROOT / "bin/dotfiles-ai-build"
         generated = self.home.resolve() / ".config/ai/AGENTS.md"
         links[self.home / ".claude/CLAUDE.md"] = generated
@@ -129,25 +143,55 @@ class SetupConfigTests(unittest.TestCase):
         self.assertFalse((self.home / ".pi").exists())
         self.assertFalse((self.home / ".config/cd4a").exists())
         self.assertFalse((self.home / ".config/opencode").exists())
+        self.assertFalse((self.home / ".config/mise").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-cli-update").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-cli-install").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-rustup-update").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-rust-update").exists())
 
     def test_stale_managed_links_are_pruned(self):
         stale = self.home / ".config/removed-shell/config"
         stale.parent.mkdir(parents=True)
         stale.symlink_to(ROOT / ".config/removed-shell/config")
+        old_binstall = self.home / ".local/bin/cargo-binstall-latest"
+        old_binstall.parent.mkdir(parents=True)
+        old_binstall.symlink_to(ROOT / "bin/cargo-binstall-latest")
         unrelated = self.home / ".config/ai/custom-link"
         unrelated.parent.mkdir(parents=True)
         unrelated.symlink_to(ROOT / ".zshenv")
         manifest = self.home / ".local/state/dotfiles/managed-links.tsv"
         manifest.parent.mkdir(parents=True)
-        manifest.write_text(f"{stale}\n")
+        manifest.write_text(f"{stale}\n{old_binstall}\n")
 
         self.run_helper()
 
         self.assertFalse(stale.is_symlink())
+        self.assertFalse(old_binstall.is_symlink())
         self.assertTrue(unrelated.is_symlink())
         current = manifest.read_text().splitlines()
         self.assertNotIn(str(stale.resolve()), current)
         self.assertIn(str(self.home.resolve() / ".zshrc"), current)
+
+    def test_absolute_mise_config_dir_is_respected(self):
+        mise_config = self.root / "mise config"
+        result = self.run_helper(
+            "--gui",
+            env={"MISE_CONFIG_DIR": str(mise_config)},
+        )
+        self.assertNotIn("Backups stored under", result.stdout)
+        link = mise_config / "conf.d/00-dotfiles.toml"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(
+            os.readlink(link),
+            str(ROOT / ".config/mise/conf.d/00-dotfiles.toml"),
+        )
+        self.assertFalse((self.home / ".config/mise").exists())
+
+    def test_relative_mise_config_dir_falls_back_to_xdg_config(self):
+        self.run_helper("--gui", env={"MISE_CONFIG_DIR": "relative/path"})
+        link = self.home / ".config/mise/conf.d/00-dotfiles.toml"
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((self.root / "relative").exists())
 
     def test_backup_preserves_bytes_links_and_private_overrides(self):
         config_home = self.home / "config directory"
@@ -382,6 +426,99 @@ class SetupConfigTests(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0, stdout + stderr)
         self.assertEqual((self.home / ".zshrc").read_bytes(), b"original before signal\n")
         self.assertFalse((self.home / ".zshenv").exists())
+
+    def test_profile_marker_tracks_selected_profile(self):
+        marker = self.home / ".local/state/dotfiles/profile"
+        self.run_helper()
+        self.assertEqual(marker.read_text(), "minimal\n")
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+        self.run_helper("--gui")
+        self.assertEqual(marker.read_text(), "full\n")
+        self.run_helper()
+        self.assertEqual(marker.read_text(), "minimal\n")
+
+    def test_full_setup_refuses_unrelated_mise_fragment_without_changes(self):
+        fragment = self.home / ".config/mise/conf.d/00-dotfiles.toml"
+        fragment.parent.mkdir(parents=True)
+        fragment.write_text("foreign fragment\n")
+        result = self.run_helper("--gui", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to replace unrelated existing Mise fragment", result.stderr)
+        self.assertEqual(fragment.read_text(), "foreign fragment\n")
+        self.assertFalse((self.home / ".zshrc").exists())
+        self.assertFalse((self.home / ".local/state/dotfiles").exists())
+
+        fragment.unlink()
+        foreign = self.root / "foreign-mise.toml"
+        foreign.write_text("foreign symlink target\n")
+        fragment.symlink_to(foreign)
+        result = self.run_helper("--gui", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to replace unrelated existing Mise fragment", result.stderr)
+        self.assertTrue(fragment.is_symlink())
+        self.assertEqual(os.readlink(fragment), str(foreign))
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_retired_rollback_flag_is_rejected_without_mutating_state(self):
+        home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.write_bytes(b"original before setup\n")
+        zshrc.chmod(0o640)
+        self.run_helper("--gui")
+        state_dir = home_phys / ".local/state/dotfiles"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        manifest = state_dir / "managed-links.tsv"
+        profile = state_dir / "profile"
+        legacy_state = state_dir / "rollback-operation"
+        legacy_state.mkdir()
+        legacy_links = legacy_state / "links.tsv"
+        legacy_links.write_text("legacy operation state\n")
+        watched = [
+            zshrc,
+            backup,
+            backup_dir / "manifest.tsv",
+            manifest,
+            profile,
+            legacy_links,
+            home_phys / ".zshenv",
+            home_phys / ".vimrc",
+        ]
+        before = self.snapshot_paths(watched)
+
+        result = self.run_helper("--rollback", check=False)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--rollback", result.stderr)
+        self.assertIn("retired", result.stderr)
+        self.assertEqual(self.snapshot_paths(watched), before)
+
+        help_result = self.run_helper("--help")
+        self.assertNotIn("--rollback", help_result.stdout)
+        self.assertEqual(self.snapshot_paths(watched), before)
+
+        self.run_helper("--gui")
+        preserved = [backup, backup_dir / "manifest.tsv", legacy_links]
+        self.assertEqual(
+            self.snapshot_paths(preserved),
+            {path: before[path] for path in preserved},
+        )
+        self.assertTrue(legacy_state.is_dir())
+
+    def test_retired_rollback_implementation_is_removed(self):
+        script = (ROOT / "setup-config.sh").read_text()
+        for removed in (
+            "perform_rollback",
+            "load_operation_record",
+            "prepare_operation_record",
+            "write_operation_rows",
+            "rollback-operation",
+            "path_digest",
+            "sha256_file_value",
+            "restore_previous_state_file",
+        ):
+            self.assertNotIn(removed, script)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+	printf 'Usage: %s\n' "$0" >&2
+	exit 2
+fi
+case "${1:-}" in
+	'' ) ;;
+	--help|-h)
+		printf 'Usage: %s\n' "$0"
+		exit 0
+		;;
+	*)
+		printf 'Usage: %s\n' "$0" >&2
+		exit 2
+		;;
+esac
+
+: "${HOME:?HOME must be set}"
+
+resolve_script_dir() {
+	local source="${BASH_SOURCE[0]}"
+	local directory
+	while [[ -L "$source" ]]; do
+		directory="$(cd -P "$(dirname "$source")" && pwd)"
+		source="$(readlink "$source")"
+		case "$source" in
+			/*) ;;
+			*) source="$directory/$source" ;;
+		esac
+	done
+	cd -P "$(dirname "$source")" && pwd
+}
+
+repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
+source "$repo_dir/bin/dotfiles-mise-lib.sh"
+dotfiles_init_env "$repo_dir"
+dotfiles_prepare_cli_environment install || exit 1
+mise_bin="$DOTFILES_MISE_SELECTED_BIN"
+
+canonical_target="$(dotfiles_canonical_target "$DOTFILES_MISE_CONFIG_FILE")"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-install.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+
+read_global_json() {
+	local status=0
+	local output
+	output="$("$mise_bin" -C "$scratch" ls --global --json)" || status=$?
+	if ((status != 0)); then
+		return "$status"
+	fi
+	printf '%s\n' "$output"
+}
+
+ls_status=0
+ls_json="$(read_global_json)" || ls_status=$?
+if ((ls_status != 0)); then
+	printf 'Error: could not read global Mise tool state with %s (exit %s).\n' "$mise_bin" "$ls_status" >&2
+	exit "$ls_status"
+fi
+
+declared_status=0
+managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" \
+	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")" || declared_status=$?
+if ((declared_status != 0)); then
+	printf 'Error: could not read managed tool declarations from Mise config (exit %s).\n' "$declared_status" >&2
+	exit "$declared_status"
+fi
+if [[ -z "$managed_keys" ]]; then
+	printf 'Error: no tool declarations found in %s.\n' "$DOTFILES_TRACKED_CONFIG" >&2
+	exit 1
+fi
+
+entries="$(printf '%s\n' "$ls_json" | dotfiles_mise_entries_tsv \
+	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
+
+managed_effective=""
+has_managed=false
+while IFS=$'\t' read -r kind key paths; do
+	[[ -n "$kind" ]] || continue
+	if [[ "$kind" == managed ]]; then
+		has_managed=true
+		managed_effective="${managed_effective}${key}"$'\n'
+		continue
+	fi
+	if grep -Fqx -- "$key" <<< "$managed_keys"; then
+		printf 'Warning: user Mise definition for %s in %s takes precedence over the dotfiles fragment; leaving it unchanged.\n' "$key" "$paths" >&2
+		continue
+	fi
+	other_token="$(dotfiles_key_token "$key")"
+	conflict_key=''
+	while IFS= read -r managed_key; do
+		[[ -n "$managed_key" ]] || continue
+		if [[ "$(dotfiles_key_token "$managed_key")" == "$other_token" ]]; then
+			conflict_key="$managed_key"
+			break
+		fi
+	done <<< "$managed_keys"
+	if [[ -n "$conflict_key" ]]; then
+		printf 'Error: conflicting existing global Mise tool definition %s in %s overlaps dotfiles-managed %s.\n' "$key" "$paths" "$conflict_key" >&2
+		printf 'Refusing to install duplicate tools. Remove or align the existing definition, then rerun setup.\n' >&2
+		exit 1
+	fi
+done <<< "$entries"
+
+if [[ "$has_managed" != true || -z "$managed_effective" ]]; then
+	printf 'Error: no dotfiles-managed tools are active from %s. Check for overriding user configuration.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
+	exit 1
+fi
+
+set -- -C "$scratch" install
+while IFS= read -r tool; do
+	[[ -n "$tool" ]] || continue
+	set -- "$@" "$tool"
+done <<< "$managed_effective"
+
+install_status=0
+"$mise_bin" "$@" || install_status=$?
+if ((install_status != 0)); then
+	missing_list=''
+	missing_status=0
+	missing_json="$(read_global_json)" || missing_status=$?
+	if ((missing_status == 0)) && [[ -n "$missing_json" ]]; then
+		missing_list="$(printf '%s\n' "$missing_json" | jq -r \
+			--arg target "$DOTFILES_MISE_CONFIG_FILE" \
+			--arg source "$DOTFILES_TRACKED_CONFIG" \
+			--arg canonical "$canonical_target" '
+			to_entries[]
+			| select([.value[]? | select((.installed? // false) == false and ((.source.path? // "") == $target or (.source.path? // "") == $source or (.source.path? // "") == $canonical))] | length > 0)
+			| .key
+		' 2>/dev/null || true)"
+	fi
+	{
+		printf 'Error: Mise failed to install dotfiles-managed CLI tools (exit %s).\n' "$install_status"
+		printf 'Existing working installations were left untouched; Mise output above lists any tools it changed before stopping.\n'
+		if [[ -n "$missing_list" ]]; then
+			printf 'Missing tools:\n%s\n' "$missing_list"
+		fi
+		printf 'If an upstream release asset is temporarily missing, pin a known working version in .config/mise/conf.d/00-dotfiles.toml and rerun setup or dotfiles-cli-install.\n'
+	} >&2
+	exit "$install_status"
+fi
+
+reshim_status=0
+"$mise_bin" -C "$scratch" reshim || reshim_status=$?
+if ((reshim_status != 0)); then
+	printf 'Error: Mise install completed, but it failed to rebuild Mise shims (exit %s). Installed tools were left in place; fix the error above and run: mise reshim\n' "$reshim_status" >&2
+	exit "$reshim_status"
+fi
+
+status=0
+verify_json="$(read_global_json)" || status=$?
+if ((status != 0)); then
+	printf 'Error: could not verify global Mise tool state after install (exit %s).\n' "$status" >&2
+	exit "$status"
+fi
+active_keys="$(printf '%s\n' "$verify_json" | dotfiles_mise_managed_keys \
+	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
+missing_effective=''
+while IFS= read -r managed_key; do
+	[[ -n "$managed_key" ]] || continue
+	if ! grep -Fqx -- "$managed_key" <<< "$active_keys"; then
+		missing_effective="${missing_effective}${managed_key}"$'\n'
+	fi
+done <<< "$managed_effective"
+if [[ -n "$missing_effective" ]]; then
+	printf 'Error: Mise install completed, but required dotfiles-managed tools are not active after install:\n%s' "$missing_effective" >&2
+	printf 'Existing working installations were left untouched. Check for overriding user configuration or rerun setup.\n' >&2
+	exit 1
+fi
+
+mise_resolved="$(dotfiles_resolve_path "$mise_bin" 2>/dev/null || true)"
+shim_dir="$DOTFILES_MISE_DATA_DIR/shims"
+if [[ -n "$mise_resolved" && -d "$shim_dir" ]]; then
+	for shim in "$shim_dir"/*; do
+		[[ -L "$shim" || -e "$shim" ]] || continue
+		shim_resolved="$(dotfiles_resolve_path "$shim" 2>/dev/null || true)"
+		if [[ ! -L "$shim" || ! -x "$shim" || -z "$shim_resolved" || "$shim_resolved" != "$mise_resolved" ]]; then
+			printf 'Error: Mise install and reshim completed, but a shim is missing, broken, or does not point to the selected Mise executable: %s\n' "$shim" >&2
+			printf 'Installed tools were left in place. Rebuild shims manually with: mise reshim\n' >&2
+			exit 1
+		fi
+	done
+fi
+
+exit 0

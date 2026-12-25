@@ -1,49 +1,45 @@
 #!/usr/bin/env bash
-set -eu
-
-tools='starship starship
-ripgrep rg
-lsd lsd
-bat bat
-gitui gitui
-zellij zellij'
+set -euo pipefail
 
 usage() {
-    printf 'Usage: %s [all|tools|--list]\n' "$0" >&2
+	printf 'Usage: %s [all|tools]\n' "$0" >&2
 }
 
-if [ "$#" -gt 1 ]; then
-    usage
-    exit 2
+if [[ $# -gt 1 ]]; then
+	usage
+	exit 2
 fi
 
-mode=${1:-all}
+mode="${1:-all}"
 case "$mode" in
-    --list|list)
-        printf '%s\n' "$tools"
-        exit 0
-        ;;
-    all|tools) ;;
-    *)
-        usage
-        exit 2
-        ;;
+	all|tools) ;;
+	--help|-h)
+		printf 'Usage: %s [all|tools]\n' "$0"
+		exit 0
+		;;
+	*)
+		usage
+		exit 2
+		;;
 esac
 
-: "${HOME:?HOME must be set}"
-CARGO_HOME="$HOME/.cargo"
-RUSTUP_HOME="$HOME/.rustup"
-CARGO_INSTALL_ROOT="$HOME/.cargo"
-export CARGO_HOME RUSTUP_HOME CARGO_INSTALL_ROOT
-unset RUSTUP_TOOLCHAIN
-PATH="$CARGO_HOME/bin:$HOME/.local/bin:${PATH:-}"
-export PATH
-cd "$HOME"
+resolve_script_dir() {
+	local source="${BASH_SOURCE[0]}"
+	local directory
+	while [[ -L "$source" ]]; do
+		directory="$(cd -P "$(dirname "$source")" && pwd)"
+		source="$(readlink "$source")"
+		case "$source" in
+			/*) ;;
+			*) source="$directory/$source" ;;
+		esac
+	done
+	cd -P "$(dirname "$source")" && pwd
+}
 
-if [ "$mode" = all ]; then
-    "$CARGO_HOME/bin/rustup" update stable
+script_dir="$(resolve_script_dir)"
+
+if [[ "$mode" == all ]]; then
+	"$script_dir/dotfiles-rustup-update"
 fi
-
-while read -r crate _; do
-    "$HOME/.local/bin/cargo-binstall-latest" --force "$crate"
-done <<< "$tools"
+exec "$script_dir/dotfiles-cli-update"

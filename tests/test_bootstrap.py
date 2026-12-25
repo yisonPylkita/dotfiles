@@ -21,7 +21,6 @@ FORMULAS = [
     "fnm",
     "direnv",
     "uv",
-    "cargo-binstall",
     "opencode",
 ]
 APT_PACKAGES = [
@@ -74,7 +73,11 @@ class BootstrapTests(unittest.TestCase):
             ".zprofile",
             ".config/zellij/config.kdl",
             ".config/ghostty/config.ghostty",
+            ".config/mise/conf.d/00-dotfiles.toml",
             "nvim/init.vim",
+            "bin/dotfiles-cli-install",
+            "bin/dotfiles-cli-update",
+            "bin/dotfiles-rustup-update",
             "bin/dotfiles-rust-update",
             "bin/dotfiles-ai-build",
             "bin/zellij-fork",
@@ -95,21 +98,12 @@ class BootstrapTests(unittest.TestCase):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
 
-        helper = self.fixture / "bin/cargo-binstall-latest"
+        helper = self.fixture / "bin/dotfiles-cli-install"
         helper.write_text(
             "#!/bin/sh\n"
-            'printf "%s\\n" "$1" >> "$RUST_CLI_LOG"\n'
-            'case "$1" in\n'
-            'starship) binary=starship ;;\n'
-            'ripgrep) binary=rg ;;\n'
-            'lsd) binary=lsd ;;\n'
-            'bat) binary=bat ;;\n'
-            'gitui) binary=gitui ;;\n'
-            'zellij) binary=zellij ;;\n'
-            '*) exit 72 ;;\n'
-            'esac\n'
-            'printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.cargo/bin/$binary"\n'
-            'chmod 755 "$HOME/.cargo/bin/$binary"\n'
+            'printf "cli-install\\n" >> "$CALL_LOG"\n'
+            'printf "install\\n" >> "$RUST_CLI_LOG"\n'
+            'exit "${DOTFILES_CLI_INSTALL_EXIT:-0}"\n'
         )
         helper.chmod(0o755)
 
@@ -135,11 +129,28 @@ class BootstrapTests(unittest.TestCase):
         apt_index = self.root / "apt-index"
         npm_state = self.root / "npm-global"
         rustup_default = self.root / "rustup-default"
+        installed_bin = self.root / "installed-bin"
+        brew_prefix = self.root / "brew-prefix"
+        apt_keyring = self.root / "apt-keyrings/mise-archive-keyring.asc"
+        apt_source = self.root / "apt-sources/mise.list"
+        fake_mise = self.root / "fake-mise"
+        installed_bin.mkdir(exist_ok=True)
         formula_state.touch()
         cask_state.touch()
         apt_state.touch()
         npm_state.touch()
         rustup_default.touch()
+        fake_mise.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            '  --version) printf "2026.12.16 macos-arm64\\n" ;;\n'
+            '  upgrade)\n'
+            '    if [ "$2" = "--help" ]; then printf "Flags:\\n  --global --dry-run\\n"; fi\n'
+            '    ;;\n'
+            'esac\n'
+            'exit 0\n'
+        )
+        fake_mise.chmod(0o755)
 
         self._write_shim(
             shim_dir,
@@ -152,6 +163,9 @@ class BootstrapTests(unittest.TestCase):
             'printf "brew %s\\n" "$*" >> "$CALL_LOG"\n'
             'case "$1" in\n'
             'shellenv) printf ":\\n" ;;\n'
+            '--prefix)\n'
+            '  if [ "$2" = "mise" ]; then printf "%s\\n" "$BREW_PREFIX_DIR"; else printf ":\\n"; fi\n'
+            '  ;;\n'
             'list)\n'
             '  if [ "$2" = "--formula" ]; then state=$BREW_FORMULAS; package=$3; else state=$BREW_CASKS; package=$3; fi\n'
             '  if grep -Fqx "$package" "$state"; then exit 0; fi\n'
@@ -159,7 +173,23 @@ class BootstrapTests(unittest.TestCase):
             '  ;;\n'
             'install)\n'
             '  if [ "${FAIL_BREW_INSTALL:-0}" = 1 ]; then exit 43; fi\n'
-            '  if [ "$2" = "--cask" ]; then printf "%s\\n" "$3" >> "$BREW_CASKS"; else shift; for package do printf "%s\\n" "$package" >> "$BREW_FORMULAS"; done; fi\n'
+            '  cask=false\n'
+            '  shift\n'
+            '  for arg in "$@"; do\n'
+            '    case "$arg" in\n'
+            '      --cask) cask=true ;;\n'
+            '      -*) ;;\n'
+            '      *)\n'
+            '        if [ "${FAIL_BREW_PACKAGE:-}" = "$arg" ]; then exit 44; fi\n'
+            '        if [ "$cask" = true ]; then printf "%s\\n" "$arg" >> "$BREW_CASKS"; else printf "%s\\n" "$arg" >> "$BREW_FORMULAS"; fi\n'
+            '        if [ "$arg" = mise ]; then mkdir -p "$BREW_PREFIX_DIR/bin"; cp "$FAKE_MISE" "$BREW_PREFIX_DIR/bin/mise"; chmod 755 "$BREW_PREFIX_DIR/bin/mise"; fi\n'
+            '        ;;\n'
+            '    esac\n'
+            '  done\n'
+            '  ;;\n'
+            'upgrade)\n'
+            '  if [ "${FAIL_BREW_INSTALL:-0}" = 1 ]; then exit 43; fi\n'
+            '  for arg in "$@"; do if [ "$arg" = mise ]; then mkdir -p "$BREW_PREFIX_DIR/bin"; cp "$FAKE_MISE" "$BREW_PREFIX_DIR/bin/mise"; chmod 755 "$BREW_PREFIX_DIR/bin/mise"; fi; done\n'
             '  ;;\n'
             '*) exit 0 ;;\n'
             'esac',
@@ -179,7 +209,10 @@ class BootstrapTests(unittest.TestCase):
             '  if [ "${FAIL_APT_INSTALL:-0}" = 1 ]; then exit 47; fi\n'
             '  shift\n'
             '  [ "$1" = "-y" ] && shift\n'
-            '  for package do printf "%s\\n" "$package" >> "$APT_PACKAGES"; done\n'
+            '  for package do\n'
+            '    printf "%s\\n" "$package" >> "$APT_PACKAGES"\n'
+            '    if [ "$package" = mise ]; then mkdir -p "$INSTALLED_BIN"; cp "$FAKE_MISE" "$INSTALLED_BIN/mise"; chmod 755 "$INSTALLED_BIN/mise"; fi\n'
+            '  done\n'
             '  ;;\n'
             '*) exit 0 ;;\n'
             'esac',
@@ -247,7 +280,20 @@ class BootstrapTests(unittest.TestCase):
         self._write_shim(
             shim_dir,
             "curl",
-            'printf "curl %s\\n" "$*" >> "$CALL_LOG"\nexit 91',
+            'printf "curl %s\\n" "$*" >> "$CALL_LOG"\n'
+            'case "$*" in\n'
+            '  *https://mise.jdx.dev/gpg-key.pub*)\n'
+            '    out=""\n'
+            '    prev=""\n'
+            '    for arg in "$@"; do\n'
+            '      if [ "$prev" = "-o" ]; then out=$arg; fi\n'
+            '      prev=$arg\n'
+            '    done\n'
+            '    cp "$MISE_KEY_FIXTURE" "$out"\n'
+            '    exit 0\n'
+            '    ;;\n'
+            'esac\n'
+            'exit 91',
         )
         self._write_shim(
             shim_dir,
@@ -291,6 +337,7 @@ class BootstrapTests(unittest.TestCase):
             '  global=false\n'
             '  package=""\n'
             '  for argument do [ "$argument" = "--global" ] && global=true; package=$argument; done\n'
+            '  if [ "${FAIL_NPM_PACKAGE:-}" = "$package" ]; then exit 45; fi\n'
             '  if [ "$global" = true ]; then\n'
             '    printf "%s\\n" "$package" >> "$NPM_GLOBAL_STATE"\n'
             '    case "$package" in\n'
@@ -346,11 +393,6 @@ class BootstrapTests(unittest.TestCase):
             "uv",
             'printf "uv %s\\n" "$*" >> "$CALL_LOG"\nexit 0',
         )
-        self._write_shim(
-            shim_dir,
-            "cargo-binstall",
-            'printf "cargo-binstall %s\\n" "$*" >> "$CALL_LOG"\nexit 0',
-        )
         for name in ["zsh", "starship", "ripgrep", "lsd", "bat", "gitui", "zellij"]:
             self._write_shim(shim_dir, name, "exit 0")
 
@@ -377,7 +419,15 @@ class BootstrapTests(unittest.TestCase):
         env = {
             "HOME": str(self.home),
             "PATH": os.pathsep.join(
-                [str(shim_dir), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+                [
+                    str(shim_dir),
+                    str(installed_bin),
+                    str(brew_prefix / "bin"),
+                    "/usr/bin",
+                    "/bin",
+                    "/usr/sbin",
+                    "/sbin",
+                ]
             ),
             "SHELL": "/bin/bash",
             "USER": "stale-user-value",
@@ -401,6 +451,20 @@ class BootstrapTests(unittest.TestCase):
             "CARGO_HOME": str(self.root / "project-cargo"),
             "RUSTUP_HOME": str(self.root / "project-rustup"),
             "CARGO_INSTALL_ROOT": str(self.root / "project-install"),
+            "BREW_PREFIX_DIR": str(brew_prefix),
+            "INSTALLED_BIN": str(installed_bin),
+            "DOTFILES_MISE_SEARCH_PATHS": os.pathsep.join(
+                [
+                    str(installed_bin / "mise"),
+                    str(brew_prefix / "bin/mise"),
+                    str(self.home / ".local/bin/mise"),
+                ]
+            ),
+            "DOTFILES_MISE_SYSTEM_BIN": str(installed_bin / "mise"),
+            "FAKE_MISE": str(fake_mise),
+            "MISE_KEY_FIXTURE": str(ROOT / "tests/fixtures/mise-gpg-key.pub"),
+            "DOTFILES_MISE_APT_KEYRING": str(apt_keyring),
+            "DOTFILES_MISE_APT_SOURCE": str(apt_source),
         }
         return env
 
@@ -454,7 +518,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
         self.assertTrue((self.home / ".config/ghostty/config.ghostty").is_symlink())
         self.assertFalse((self.home / ".config/alacritty").exists())
-        self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["ripgrep"])
+        self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["install"])
         self.assertIn("toolchain list", Path(env["RUSTUP_LOG"]).read_text())
         self.assertIn("toolchain install stable", Path(env["RUSTUP_LOG"]).read_text())
         self.assertIn("default stable", Path(env["RUSTUP_LOG"]).read_text())
@@ -470,10 +534,13 @@ class BootstrapTests(unittest.TestCase):
             ],
         )
         self.assertIn("brew install jq", Path(env["CALL_LOG"]).read_text())
+        self.assertIn("brew install --force-bottle mise", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install zsh", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask codex", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask ghostty", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew install --cask font-caskaydia-cove-nerd-font", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("cargo-binstall", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("cargo-binstall", Path(env["RUSTUP_LOG"]).read_text())
 
         self._drift_zshrc()
         second = self._run(env, "--gui", script=download_script)
@@ -484,9 +551,9 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         backed_up = backups[0] / "originals" / str(self.home.resolve()).lstrip("/") / ".zshrc"
         self.assertEqual(backed_up.read_text(), "local drift\n")
-        self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["ripgrep"])
+        self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["install", "install"])
         self.assertEqual(Path(env["RUSTUP_LOG"]).read_text().count("toolchain install stable"), 1)
-        self.assertEqual(Path(env["CALL_LOG"]).read_text().count("brew install "), 1)
+        self.assertEqual(Path(env["CALL_LOG"]).read_text().count("brew install "), 2)
         self.assertNotIn("brew update", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("brew upgrade", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("apt-get upgrade", Path(env["CALL_LOG"]).read_text())
@@ -503,6 +570,134 @@ class BootstrapTests(unittest.TestCase):
             (self.home / ".config/opencode/skills/chrome-devtools/SKILL.md").is_file()
         )
         self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+
+    def test_macos_optional_opencode_install_failure_continues_and_reports_retry(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text(
+            "\n".join(package for package in FORMULAS if package != "opencode") + "\n"
+        )
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        stub = self.root / "shims/opencode"
+        original_stub = stub.read_bytes()
+        stub.unlink()
+        env["FAIL_BREW_PACKAGE"] = "opencode"
+        self._install_hook()
+        first = self._run(env, "--gui")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("Core setup completed, but optional steps failed:", first.stderr)
+        self.assertIn("OpenCode CLI installation and browser tools setup", first.stderr)
+        self.assertIn("Retry: brew install opencode && bash", first.stderr)
+        self.assertNotIn("All done", first.stdout)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("brew install opencode", calls)
+        self.assertLess(calls.index("cli-install"), calls.index("brew install opencode"))
+        self.assertNotIn("chrome-devtools-mcp@latest", Path(env["NPM_GLOBAL_STATE"]).read_text())
+        self.assertFalse(Path(env["OPENCODE_MCP_STATE"]).exists())
+
+        stub.write_bytes(original_stub)
+        stub.chmod(0o755)
+        env.pop("FAIL_BREW_PACKAGE", None)
+        second = self._run(env, "--gui")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+        self.assertIn(
+            "chrome-devtools-mcp@latest",
+            Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
+        )
+
+    def test_ubuntu_optional_opencode_cli_install_failure_reports_combined_retry(self):
+        env = self._environment("Linux")
+        Path(env["APT_PACKAGES"]).write_text("zsh\ncurl\ngit\n")
+        fonts = self.home / ".local/share/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
+        stub = self.root / "shims/opencode"
+        original_stub = stub.read_bytes()
+        stub.unlink()
+        env["FAIL_NPM_PACKAGE"] = "@opencode/cli"
+        self._install_hook()
+        first = self._run(env, "--gui")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("OpenCode CLI installation and browser tools setup", first.stderr)
+        self.assertIn("Retry: npm install --global @opencode/cli && bash", first.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("npm install --global @opencode/cli", calls)
+        self.assertLess(
+            calls.index("cli-install"),
+            calls.index("npm install --global @opencode/cli"),
+        )
+        self.assertTrue((self.home / ".fzf/install").is_file())
+        self.assertGreater(
+            calls.index("fzf-install"),
+            calls.index("npm install --global @opencode/cli"),
+        )
+
+        stub.write_bytes(original_stub)
+        stub.chmod(0o755)
+        env.pop("FAIL_NPM_PACKAGE", None)
+        second = self._run(env, "--gui")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+
+    def test_ubuntu_optional_opencode_setup_failure_continues_independent_work(self):
+        env = self._environment("Linux")
+        Path(env["APT_PACKAGES"]).write_text("zsh\ncurl\ngit\n")
+        fonts = self.home / ".local/share/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
+        env["FAIL_NPM_PACKAGE"] = "chrome-devtools-mcp@latest"
+        self._install_hook()
+        first = self._run(env, "--gui")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("Core setup completed, but optional steps failed:", first.stderr)
+        self.assertIn("OpenCode browser tools setup", first.stderr)
+        self.assertIn("Retry: bash ", first.stderr)
+        self.assertIn("dotfiles-opencode-setup", first.stderr)
+        self.assertNotIn("OpenCode CLI installation", first.stderr)
+        self.assertNotIn("All done", first.stdout)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("npm install --global chrome-devtools-mcp@latest", calls)
+        self.assertGreater(
+            calls.index("npm install --global chrome-devtools-mcp@latest"),
+            calls.index("cli-install"),
+        )
+        self.assertTrue((self.home / ".fzf/install").is_file())
+        self.assertGreater(
+            calls.index("fzf-install"),
+            calls.index("npm install --global chrome-devtools-mcp@latest"),
+        )
+
+        env.pop("FAIL_NPM_PACKAGE", None)
+        second = self._run(env, "--gui")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+        self.assertIn(
+            "chrome-devtools-mcp@latest",
+            Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
+        )
+
+    def test_required_cli_provisioning_failure_stops_before_optional_opencode(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        env["DOTFILES_CLI_INSTALL_EXIT"] = "29"
+        self._install_hook()
+        result = self._run(env, "--gui")
+        self.assertEqual(result.returncode, 29, result.stdout + result.stderr)
+        self.assertIn("required Mise-managed CLI provisioning failed (exit 29)", result.stderr)
+        self.assertNotIn("optional steps failed", result.stderr)
+        self.assertNotIn("All done", result.stdout)
+        self.assertFalse(Path(env["HOOK_COUNT"]).exists())
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("cli-install", calls)
+        self.assertNotIn("npm install --global chrome-devtools-mcp@latest", calls)
+        self.assertFalse(Path(env["OPENCODE_MCP_STATE"]).exists())
 
     def test_macos_keeps_configured_zsh_when_another_zsh_is_first_on_path(self):
         env = self._environment("Darwin")
@@ -554,10 +749,15 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue((self.home / ".fzf/install").is_file())
         self.assertIn("fzf-install", Path(env["CALL_LOG"]).read_text())
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
-        self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 1)
+        self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 2)
         self.assertIn("apt-get install -y ghostty", Path(env["CALL_LOG"]).read_text())
+        self.assertIn("apt-get install -y mise", Path(env["CALL_LOG"]).read_text())
+        self.assertEqual(sum(line.startswith("curl ") for line in calls), 1)
+        self.assertTrue(Path(env["DOTFILES_MISE_APT_KEYRING"]).is_file())
+        self.assertTrue(Path(env["DOTFILES_MISE_APT_SOURCE"]).is_file())
         self.assertNotIn("alacritty", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("snap ", Path(env["CALL_LOG"]).read_text())
+        self.assertNotIn("cargo-binstall", Path(env["CALL_LOG"]).read_text())
         first_install = next(
             line for line in calls if line.startswith("apt-get install -y ") and "ghostty" not in line
         )
@@ -576,17 +776,35 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
         calls = Path(env["CALL_LOG"]).read_text().splitlines()
-        self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 1)
-        self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 3)
+        self.assertEqual(sum(line.startswith("apt-get update") for line in calls), 2)
+        self.assertEqual(sum(line.startswith("apt-get install -y ") for line in calls), 4)
         self.assertEqual(sum(line.startswith("apt-get install -y ghostty") for line in calls), 1)
+        self.assertEqual(sum(line.startswith("apt-get install -y mise") for line in calls), 1)
+        self.assertEqual(sum(line.startswith("curl ") for line in calls), 1)
+        self.assertEqual(Path(env["RUST_CLI_LOG"]).read_text().splitlines(), ["install", "install"])
         self.assertEqual(sum(line.startswith("git clone ") for line in calls), 1)
         self.assertEqual(sum(line.startswith("fzf-install") for line in calls), 1)
         self.assertNotIn("apt-get upgrade", Path(env["CALL_LOG"]).read_text())
-        self.assertNotIn("curl ", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("ssh ", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("ssh-keygen ", Path(env["CALL_LOG"]).read_text())
         self.assertNotIn("chsh ", Path(env["CALL_LOG"]).read_text())
         self.assertEqual(hook.read_text(), hook_contents)
+
+    def test_ubuntu_mise_apt_key_verification_failure_stops_bootstrap(self):
+        env = self._environment("Linux")
+        Path(env["APT_PACKAGES"]).write_text("zsh\ncurl\ngit\n")
+        bad_key = self.root / "bad-mise-key.pub"
+        bad_key.write_text("not the official Mise signing key\n")
+        env["MISE_KEY_FIXTURE"] = str(bad_key)
+        fonts = self.home / ".local/share/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
+        result = self._run(env, "--gui")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Mise APT signing key failed SHA-256 verification", result.stderr)
+        self.assertNotIn("apt-get install -y mise", Path(env["CALL_LOG"]).read_text())
+        self.assertFalse(Path(env["DOTFILES_MISE_APT_KEYRING"]).exists())
+        self.assertNotIn("All done", result.stdout)
 
     def test_required_package_install_failure_stops_bootstrap(self):
         env = self._environment("Darwin")
@@ -611,6 +829,11 @@ class BootstrapTests(unittest.TestCase):
         self.assertFalse((self.home / ".config/ai").exists())
         self.assertFalse((self.home / ".config/opencode").exists())
         self.assertFalse((self.home / ".config/cd4a").exists())
+        self.assertFalse((self.home / ".config/mise").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-cli-install").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-cli-update").exists())
+        self.assertNotIn("mise", calls)
+        self.assertNotIn("curl ", calls)
         self.assertTrue((self.home / ".zshrc").is_symlink())
         self.assertFalse((self.home / ".vimrc").exists())
         second = self._run(env)
