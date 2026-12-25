@@ -558,7 +558,8 @@ on open selectedFiles
     do shell script "$mpv_bin --player-operation-mode=pseudo-gui --" & args & " </dev/null >/dev/null 2>&1 &"
 end open
 APPLESCRIPT
-	document_types="$(jq -n --argjson extensions "$extensions" --argjson utis "$utis" '[{CFBundleTypeName: "Video", CFBundleTypeRole: "Viewer", LSHandlerRank: "Default", CFBundleTypeExtensions: $extensions, LSItemContentTypes: $utis}]')"
+	cp "$DOTFILES_DIR/assets/mpv-document.icns" "$app/Contents/Resources/document.icns"
+	document_types="$(jq -n --argjson extensions "$extensions" --argjson utis "$utis" '[{CFBundleTypeName: "Video", CFBundleTypeRole: "Viewer", LSHandlerRank: "Default", CFBundleTypeIconFile: "document.icns", CFBundleTypeExtensions: $extensions, LSItemContentTypes: $utis}]')"
 	/usr/bin/plutil -replace CFBundleIdentifier -string local.dotfiles.mpv "$app/Contents/Info.plist"
 	/usr/bin/plutil -replace CFBundleDocumentTypes -json "$document_types" "$app/Contents/Info.plist"
 	/usr/bin/plutil -replace UTImportedTypeDeclarations -json "$imported" "$app/Contents/Info.plist"
