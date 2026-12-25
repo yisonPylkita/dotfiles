@@ -1,4 +1,5 @@
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -43,6 +44,28 @@ class SetupConfigTests(unittest.TestCase):
         )
         if check and result.returncode != 0:
             self.fail(result.stdout + result.stderr)
+        return result
+
+    def hash_failure_env(self, label="hash failure shims"):
+        shim_dir = self.root / label
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("shasum", "sha256sum"):
+            path = shim_dir / name
+            path.write_text("#!/bin/sh\nexit 1\n")
+            path.chmod(0o755)
+        env = self.env.copy()
+        env["PATH"] = str(shim_dir) + os.pathsep + self.env["PATH"]
+        return env
+
+    def snapshot_paths(self, paths):
+        result = {}
+        for path in paths:
+            if path.is_symlink():
+                result[path] = ("link", os.readlink(path))
+            elif path.exists():
+                result[path] = ("file", path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+            else:
+                result[path] = ("absent",)
         return result
 
     def test_first_install_and_rerun_are_idempotent(self):
@@ -621,6 +644,365 @@ class SetupConfigTests(unittest.TestCase):
         self.assertTrue(manifest.is_file())
         self.assertTrue(profile.is_file())
         self.assertTrue((operation_dir / "links.tsv").is_file())
+
+    def test_setup_hash_failure_aborts_and_preserves_original_file(self):
+        zshrc = self.home / ".zshrc"
+        zshrc.write_bytes(b"original file before setup\n")
+        zshrc.chmod(0o640)
+
+        result = self.run_helper(
+            "--gui",
+            env=self.hash_failure_env("setup file hash failure"),
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(zshrc.is_symlink())
+        self.assertEqual(zshrc.read_bytes(), b"original file before setup\n")
+        self.assertEqual(stat.S_IMODE(zshrc.stat().st_mode), 0o640)
+        self.assertFalse(
+            (self.home.resolve() / ".local/state/dotfiles/rollback-operation").exists()
+        )
+
+    def test_setup_hash_failure_aborts_and_preserves_original_symlink(self):
+        external = self.root / "external zshrc"
+        external.write_text("external target\n")
+        zshrc = self.home / ".zshrc"
+        zshrc.symlink_to(external)
+
+        result = self.run_helper(
+            "--gui",
+            env=self.hash_failure_env("setup link hash failure"),
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(external))
+        self.assertEqual(external.read_text(), "external target\n")
+        self.assertFalse(
+            (self.home.resolve() / ".local/state/dotfiles/rollback-operation").exists()
+        )
+
+    def test_rollback_hash_failure_preserves_file_backup_link_and_retry_state(self):
+        home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.write_bytes(b"original file before setup\n")
+        zshrc.chmod(0o640)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        manifest = state_dir / "managed-links.tsv"
+        profile = state_dir / "profile"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        links_before = links_file.read_bytes()
+        state_before = (operation_dir / "previous-state.tsv").read_bytes()
+        backup_before = (backup.read_bytes(), stat.S_IMODE(backup.stat().st_mode))
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+
+        result = self.run_helper(
+            "--rollback",
+            env=self.hash_failure_env("rollback file hash failure"),
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertTrue(backup.is_file())
+        self.assertEqual(
+            (backup.read_bytes(), stat.S_IMODE(backup.stat().st_mode)),
+            backup_before,
+        )
+        self.assertEqual(links_file.read_bytes(), links_before)
+        self.assertEqual((operation_dir / "previous-state.tsv").read_bytes(), state_before)
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(profile.is_file())
+
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertFalse(zshrc.is_symlink())
+        self.assertEqual(zshrc.read_bytes(), b"original file before setup\n")
+        self.assertEqual(stat.S_IMODE(zshrc.stat().st_mode), 0o640)
+        self.assertFalse(operation_dir.exists())
+        self.assertFalse(manifest.exists())
+        self.assertFalse(profile.exists())
+
+    def test_rollback_hash_failure_preserves_symlink_backup_link_and_retry_state(self):
+        home_phys = self.home.resolve()
+        external = self.root / "external zshrc target"
+        external.write_text("external zshrc content\n")
+        zshrc = home_phys / ".zshrc"
+        zshrc.symlink_to(external)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        manifest = state_dir / "managed-links.tsv"
+        profile = state_dir / "profile"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        links_before = links_file.read_bytes()
+        self.assertTrue(backup.is_symlink())
+        self.assertEqual(os.readlink(backup), str(external))
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+
+        result = self.run_helper(
+            "--rollback",
+            env=self.hash_failure_env("rollback link hash failure"),
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertTrue(backup.is_symlink())
+        self.assertEqual(os.readlink(backup), str(external))
+        self.assertTrue((operation_dir / "previous-state.tsv").is_file())
+        self.assertEqual(links_file.read_bytes(), links_before)
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(profile.is_file())
+
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(external))
+        self.assertFalse(operation_dir.exists())
+        self.assertFalse(manifest.exists())
+        self.assertFalse(profile.exists())
+
+    def test_rollback_rejects_bare_file_digest_even_when_hashing_fails(self):
+        home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.write_bytes(b"original file before setup\n")
+        zshrc.chmod(0o640)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        original_record = links_file.read_bytes()
+        tampered_rows = []
+        for line in original_record.decode().splitlines():
+            fields = line.split("\t")
+            if fields[1] == str(zshrc):
+                fields[5] = "file:"
+            tampered_rows.append("\t".join(fields))
+        tampered_record = ("\n".join(tampered_rows) + "\n").encode()
+        links_file.write_bytes(tampered_record)
+        backup.chmod(0o640)
+        backup.write_bytes(b"changed backup contents\n")
+
+        result = self.run_helper(
+            "--rollback",
+            env=self.hash_failure_env("malformed digest hash failure"),
+            check=False,
+        )
+        setup_retry = self.run_helper(
+            env=self.hash_failure_env("malformed digest setup hash failure"),
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("digest", result.stderr.lower())
+        self.assertNotEqual(setup_retry.returncode, 0)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertEqual(backup.read_bytes(), b"changed backup contents\n")
+        self.assertEqual(links_file.read_bytes(), tampered_record)
+        self.assertTrue((operation_dir / "previous-state.tsv").is_file())
+
+        links_file.write_bytes(original_record)
+        backup.write_bytes(b"original file before setup\n")
+        backup.chmod(0o600)
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertEqual(zshrc.read_bytes(), b"original file before setup\n")
+        self.assertFalse(operation_dir.exists())
+
+    def test_rollback_rejects_bare_link_digest_even_when_hashing_fails(self):
+        home_phys = self.home.resolve()
+        external = self.root / "external link target"
+        external.write_text("external target\n")
+        zshrc = home_phys / ".zshrc"
+        zshrc.symlink_to(external)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        tampered_rows = []
+        for line in links_file.read_text().splitlines():
+            fields = line.split("\t")
+            if fields[1] == str(zshrc):
+                fields[5] = "link:"
+            tampered_rows.append("\t".join(fields))
+        tampered_record = ("\n".join(tampered_rows) + "\n").encode()
+        links_file.write_bytes(tampered_record)
+
+        result = self.run_helper(
+            "--rollback",
+            env=self.hash_failure_env("malformed link digest hash failure"),
+            check=False,
+        )
+        setup_retry = self.run_helper(
+            env=self.hash_failure_env("malformed link digest setup hash failure"),
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("digest", result.stderr.lower())
+        self.assertNotEqual(setup_retry.returncode, 0)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertTrue(backup.is_symlink())
+        self.assertEqual(os.readlink(backup), str(external))
+        self.assertEqual(links_file.read_bytes(), tampered_record)
+        self.assertTrue((operation_dir / "previous-state.tsv").is_file())
+
+    def test_rollback_and_setup_reject_unterminated_links_record_then_retry(self):
+        home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.write_bytes(b"original before setup\n")
+        zshrc.chmod(0o640)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        manifest = state_dir / "managed-links.tsv"
+        profile = state_dir / "profile"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        original_record = links_file.read_bytes()
+        self.assertTrue(original_record.endswith(b"\n"))
+        links_file.write_bytes(original_record[:-1])
+        unterminated_record = links_file.read_bytes()
+        watched = [
+            home_phys / ".zshrc",
+            home_phys / ".zshenv",
+            home_phys / ".zprofile",
+            backup,
+        ]
+        before = self.snapshot_paths(watched)
+
+        result = self.run_helper("--rollback", check=False)
+        setup_retry = self.run_helper(check=False)
+        after_attempts = self.snapshot_paths(watched)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete", result.stderr.lower())
+        self.assertNotEqual(setup_retry.returncode, 0)
+        self.assertEqual(after_attempts, before)
+        self.assertEqual(links_file.read_bytes(), unterminated_record)
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(profile.is_file())
+        self.assertTrue((operation_dir / "previous-state.tsv").is_file())
+
+        links_file.write_bytes(original_record)
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertFalse((home_phys / ".zshrc").is_symlink())
+        self.assertEqual((home_phys / ".zshrc").read_bytes(), b"original before setup\n")
+        self.assertEqual(stat.S_IMODE((home_phys / ".zshrc").stat().st_mode), 0o640)
+        self.assertFalse(operation_dir.exists())
+        second = self.run_helper("--rollback")
+        self.assertEqual(second.returncode, 0)
+        self.assertIn("No recorded dotfiles rollback operation found", second.stdout)
+
+    def test_rollback_and_setup_reject_truncated_partial_last_row(self):
+        home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.write_bytes(b"original before setup\n")
+        zshrc.chmod(0o640)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        manifest = state_dir / "managed-links.tsv"
+        profile = state_dir / "profile"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        original_record = links_file.read_bytes()
+        lines = original_record.splitlines(keepends=True)
+        self.assertGreaterEqual(len(lines), 2)
+        last_fields = lines[-1].rstrip(b"\n").split(b"\t")
+        lines[-1] = last_fields[0] + b"\t" + last_fields[1] + b"\n"
+        truncated_record = b"".join(lines)
+        links_file.write_bytes(truncated_record)
+        watched = [
+            home_phys / ".zshrc",
+            home_phys / ".zshenv",
+            home_phys / ".zprofile",
+            backup,
+        ]
+        before = self.snapshot_paths(watched)
+
+        result = self.run_helper("--rollback", check=False)
+        setup_retry = self.run_helper(check=False)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(setup_retry.returncode, 0)
+        self.assertEqual(self.snapshot_paths(watched), before)
+        self.assertEqual(links_file.read_bytes(), truncated_record)
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(profile.is_file())
+        self.assertTrue((operation_dir / "previous-state.tsv").is_file())
+
+        links_file.write_bytes(original_record)
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertEqual((home_phys / ".zshrc").read_bytes(), b"original before setup\n")
+        self.assertFalse(operation_dir.exists())
+
+    def test_rollback_allows_genuinely_empty_links_record(self):
+        home_phys = self.home.resolve()
+        for name in (".zshrc", ".zshenv", ".zprofile"):
+            (home_phys / name).symlink_to(ROOT / name)
+        self.run_helper()
+        state_dir = home_phys / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        self.assertEqual((operation_dir / "links.tsv").read_bytes(), b"")
+
+        result = self.run_helper("--rollback")
+
+        self.assertIn("Rollback complete", result.stdout)
+        for name in (".zshrc", ".zshenv", ".zprofile"):
+            self.assertTrue((home_phys / name).is_symlink())
+            self.assertEqual(os.readlink(home_phys / name), str(ROOT / name))
+        self.assertFalse(operation_dir.exists())
+        self.assertFalse((state_dir / "managed-links.tsv").exists())
+        self.assertFalse((state_dir / "profile").exists())
+
+    def test_write_operation_rows_propagates_failed_write(self):
+        script = (ROOT / "setup-config.sh").read_text()
+        match = re.search(r"write_operation_rows\(\) \{\n.*?\n\}\n", script, re.DOTALL)
+        self.assertIsNotNone(match)
+        code = match.group(0) + (
+            "\n"
+            "op_actions=(create create)\n"
+            "op_targets=(/tmp/target-one /tmp/target-two)\n"
+            "op_sources=(/tmp/source-one /tmp/source-two)\n"
+            "op_backups=(- -)\n"
+            "op_modes=(- -)\n"
+            "op_digests=(- -)\n"
+            "calls=0\n"
+            "printf() { calls=$((calls + 1)); if ((calls == 1)); then return 1; fi; return 0; }\n"
+            "if ! write_operation_rows >/dev/null; then exit 7; fi\n"
+            "exit 0\n"
+        )
+        result = subprocess.run(
+            [BASH, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 7, result.stderr)
 
     def test_rollback_failure_retains_managed_state_for_retry(self):
         self.run_helper("--gui")

@@ -264,37 +264,117 @@ read_mode() {
 	fi
 }
 
+sha256_hex_valid() {
+	[[ "$1" =~ ^[0-9a-fA-F]{64}$ ]]
+}
+
 sha256_file_value() {
-	local output
+	local output digest normalized
 	if command -v shasum >/dev/null 2>&1; then
-		output="$(shasum -a 256 "$1")" || return 1
+		if ! output="$(shasum -a 256 "$1")"; then
+			return 1
+		fi
 	else
-		output="$(sha256sum "$1")" || return 1
+		if ! output="$(sha256sum "$1")"; then
+			return 1
+		fi
 	fi
-	printf '%s\n' "${output%% *}"
+	digest="${output%%[[:space:]]*}"
+	sha256_hex_valid "$digest" || return 1
+	normalized="$(printf '%s' "$digest" | tr 'A-F' 'a-f')" || return 1
+	printf '%s\n' "$normalized"
 }
 
 sha256_string_value() {
-	local output
+	local output digest normalized
 	if command -v shasum >/dev/null 2>&1; then
-		output="$(printf '%s' "$1" | shasum -a 256)" || return 1
+		if ! output="$(printf '%s' "$1" | shasum -a 256)"; then
+			return 1
+		fi
 	else
-		output="$(printf '%s' "$1" | sha256sum)" || return 1
+		if ! output="$(printf '%s' "$1" | sha256sum)"; then
+			return 1
+		fi
 	fi
-	printf '%s\n' "${output%% *}"
+	digest="${output%%[[:space:]]*}"
+	sha256_hex_valid "$digest" || return 1
+	normalized="$(printf '%s' "$digest" | tr 'A-F' 'a-f')" || return 1
+	printf '%s\n' "$normalized"
 }
 
 path_digest() {
 	local path="$1"
-	local target
+	local target digest
 	if [[ -L "$path" ]]; then
 		target="$(readlink "$path")" || return 1
-		printf 'link:%s\n' "$(sha256_string_value "$target")"
+		if ! digest="$(sha256_string_value "$target")"; then
+			return 1
+		fi
+		sha256_hex_valid "$digest" || return 1
+		printf 'link:%s\n' "$digest"
 	elif [[ -f "$path" ]]; then
-		printf 'file:%s\n' "$(sha256_file_value "$path")"
+		if ! digest="$(sha256_file_value "$path")"; then
+			return 1
+		fi
+		sha256_hex_valid "$digest" || return 1
+		printf 'file:%s\n' "$digest"
 	else
 		return 1
 	fi
+}
+
+operation_digest_valid() {
+	local digest="$1"
+	local hex
+	case "$digest" in
+		file:*) hex="${digest#file:}" ;;
+		link:*) hex="${digest#link:}" ;;
+		*) return 1 ;;
+	esac
+	sha256_hex_valid "$hex"
+}
+
+operation_digest_matches() {
+	local recorded="$1"
+	local computed="$2"
+	local recorded_hex computed_hex
+	[[ "$recorded" == *:* && "$computed" == *:* ]] || return 1
+	[[ "${recorded%%:*}" == "${computed%%:*}" ]] || return 1
+	recorded_hex="$(printf '%s' "${recorded#*:}" | tr 'A-F' 'a-f')" || return 1
+	computed_hex="$(printf '%s' "${computed#*:}" | tr 'A-F' 'a-f')" || return 1
+	[[ "${#recorded_hex}" -eq 64 && "${#computed_hex}" -eq 64 && "$recorded_hex" == "$computed_hex" ]]
+}
+
+operation_file_has_final_newline() {
+	local file="$1"
+	local trailing
+	if [[ ! -f "$file" || -L "$file" ]]; then
+		return 1
+	fi
+	if [[ ! -s "$file" ]]; then
+		return 0
+	fi
+	if ! trailing="$(tail -c 1 "$file" 2>/dev/null | wc -l | tr -d '[:space:]')"; then
+		return 1
+	fi
+	[[ "$trailing" == "1" ]]
+}
+
+operation_links_file_shape_valid() {
+	local file="$1"
+	local action target source backup mode digest extra
+	if ! operation_file_has_final_newline "$file"; then
+		return 1
+	fi
+	while IFS=$'\t' read -r action target source backup mode digest extra; do
+		[[ -n "$action" && -n "$target" && -n "$source" && -n "$backup" && -n "$mode" && -n "$digest" && -z "$extra" ]] || return 1
+		case "$action" in
+			create|replace) ;;
+			*) return 1 ;;
+		esac
+		[[ "$target" == /* && "$source" == /* ]] || return 1
+	done < "$file"
+	return 0
 }
 
 path_has_parent_components() {
@@ -356,6 +436,10 @@ perform_rollback() {
 	fi
 	if [[ ! -d "$operation_dir" || -L "$operation_dir" || ! -f "$operation_manifest" || -L "$operation_manifest" || ! -f "$operation_state" || -L "$operation_state" ]]; then
 		printf 'Error: rollback operation state is incomplete or invalid at %s; leaving all links and backups untouched. Review the state manually before retrying.\n' "$operation_dir" >&2
+		return 1
+	fi
+	if ! operation_links_file_shape_valid "$operation_manifest" || ! operation_file_has_final_newline "$operation_state"; then
+		printf 'Error: rollback encountered failures: operation record is ambiguous or invalid (incomplete, unterminated, or has an invalid digest) at %s; leaving links, backups and retry state untouched.\n' "$operation_dir" >&2
 		return 1
 	fi
 	while IFS=$'\t' read -r state_key state_value state_extra; do
@@ -491,6 +575,11 @@ perform_rollback() {
 			failed=true
 			continue
 		fi
+		if ! operation_digest_valid "$digest"; then
+			printf 'Warning: preserving ambiguous or malformed backup digest for target: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
 		case "$digest" in
 			file:*)
 				if [[ "$mode" == "-" || ! "$mode" =~ ^[0-7]+$ ]]; then
@@ -506,21 +595,18 @@ perform_rollback() {
 					continue
 				fi
 				;;
-			*)
-				printf 'Warning: preserving ambiguous backup digest for target: %s\n' "$target" >&2
-				failed=true
-				continue
-				;;
 		esac
 		if [[ -e "$backup" || -L "$backup" ]]; then
-			if [[ -L "$backup" ]]; then
-				backup_digest="$(path_digest "$backup" 2>/dev/null || true)"
-			elif [[ -f "$backup" ]]; then
-				backup_digest="$(path_digest "$backup" 2>/dev/null || true)"
+			if [[ -L "$backup" || -f "$backup" ]]; then
+				if ! backup_digest="$(path_digest "$backup" 2>/dev/null)"; then
+					printf 'Warning: failed to compute backup digest for %s; preserving link, backup and retry state.\n' "$backup" >&2
+					failed=true
+					continue
+				fi
 			else
 				backup_digest=''
 			fi
-			if [[ "$backup_digest" != "$digest" ]]; then
+			if ! operation_digest_matches "$digest" "$backup_digest"; then
 				printf 'Warning: preserving backup that does not match its recorded target mapping: %s\n' "$backup" >&2
 				failed=true
 				continue
@@ -561,8 +647,12 @@ perform_rollback() {
 				failed=true
 				continue
 			fi
-			target_digest="$(path_digest "$target" 2>/dev/null || true)"
-			if [[ "$target_digest" != "$digest" ]]; then
+			if ! target_digest="$(path_digest "$target" 2>/dev/null)"; then
+				printf 'Warning: failed to compute restored target digest for %s; retry state retained.\n' "$target" >&2
+				failed=true
+				continue
+			fi
+			if ! operation_digest_matches "$digest" "$target_digest"; then
 				printf 'Warning: restored target does not match recorded backup content: %s\n' "$target" >&2
 				failed=true
 				continue
@@ -577,8 +667,12 @@ perform_rollback() {
 			continue
 		fi
 		if [[ -e "$target" || -L "$target" ]]; then
-			target_digest="$(path_digest "$target" 2>/dev/null || true)"
-			if [[ "$target_digest" == "$digest" ]]; then
+			if ! target_digest="$(path_digest "$target" 2>/dev/null)"; then
+				printf 'Warning: failed to compute digest for existing target %s; preserving state for retry.\n' "$target" >&2
+				failed=true
+				continue
+			fi
+			if operation_digest_matches "$digest" "$target_digest"; then
 				if [[ "$mode" == "-" || ( -f "$target" && ! -L "$target" && "$(read_mode "$target" 2>/dev/null || true)" == "$mode" ) ]]; then
 					continue
 				fi
@@ -629,6 +723,9 @@ load_operation_record() {
 	if [[ ! -f "$operation_dir/links.tsv" || -L "$operation_dir/links.tsv" || ! -f "$operation_dir/previous-state.tsv" || -L "$operation_dir/previous-state.tsv" ]]; then
 		return 1
 	fi
+	if ! operation_links_file_shape_valid "$operation_dir/links.tsv" || ! operation_file_has_final_newline "$operation_dir/previous-state.tsv"; then
+		return 1
+	fi
 	while IFS=$'\t' read -r state_key state_value state_extra; do
 		[[ -n "$state_key" ]] || continue
 		[[ -z "$state_extra" ]] || return 1
@@ -667,10 +764,10 @@ load_operation_record() {
 			replace)
 				[[ -n "$row_backup" && "$row_backup" != "-" && "$row_backup" == /* && -n "$row_mode" && -n "$row_digest" && "$row_digest" != "-" ]] || return 1
 				[[ "$row_mode" == "-" || "$row_mode" =~ ^[0-7]+$ ]] || return 1
+				operation_digest_valid "$row_digest" || return 1
 				case "$row_digest" in
 					file:*) [[ "$row_mode" != "-" ]] || return 1 ;;
 					link:*) [[ "$row_mode" == "-" ]] || return 1 ;;
-					*) return 1 ;;
 				esac
 				;;
 			*)
@@ -693,10 +790,13 @@ load_operation_record() {
 write_operation_rows() {
 	local index
 	for ((index = 0; index < ${#op_targets[@]}; index++)); do
-		printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+		if ! printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
 			"${op_actions[$index]}" "${op_targets[$index]}" "${op_sources[$index]}" \
-			"${op_backups[$index]}" "${op_modes[$index]}" "${op_digests[$index]}"
+			"${op_backups[$index]}" "${op_modes[$index]}" "${op_digests[$index]}"; then
+			return 1
+		fi
 	done
+	return 0
 }
 
 record_operation_change() {
