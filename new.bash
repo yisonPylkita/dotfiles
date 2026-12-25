@@ -186,7 +186,7 @@ MISE_MIN_VERSION="2026.12.0"
 MISE_SYSTEM_BIN="${DOTFILES_MISE_SYSTEM_BIN:-/usr/bin/mise}"
 MISE_APT_KEYRING_PATH="${DOTFILES_MISE_APT_KEYRING:-/etc/apt/keyrings/mise-archive-keyring.asc}"
 MISE_APT_SOURCE_PATH="${DOTFILES_MISE_APT_SOURCE:-/etc/apt/sources.list.d/mise.list}"
-MISE_APT_KEY_SHA256="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
+MISE_APT_SIGNER_SHA256="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
 MISE_BIN=''
 MISE_FOUND_VERSION=''
 
@@ -298,7 +298,7 @@ ensure_mise_apt_repo() {
 	fi
 	if [[ -f "$MISE_APT_KEYRING_PATH" ]]; then
 		actual_hash="$(file_sha256 "$MISE_APT_KEYRING_PATH" 2>/dev/null || true)"
-		if [[ "$actual_hash" != "$MISE_APT_KEY_SHA256" ]]; then
+		if [[ "$actual_hash" != "$MISE_APT_SIGNER_SHA256" ]]; then
 			printf 'Error: existing Mise APT keyring does not match the expected checksum: %s\n' "$MISE_APT_KEYRING_PATH" >&2
 			return 1
 		fi
@@ -315,7 +315,7 @@ ensure_mise_apt_repo() {
 			return 1
 		fi
 		actual_hash="$(file_sha256 "$tmpdir/mise-archive-keyring.asc" 2>/dev/null || true)"
-		if [[ "$actual_hash" != "$MISE_APT_KEY_SHA256" ]]; then
+		if [[ "$actual_hash" != "$MISE_APT_SIGNER_SHA256" ]]; then
 			printf 'Error: downloaded Mise APT signing key failed SHA-256 verification.\n' >&2
 			rm -rf "$tmpdir"
 			return 1

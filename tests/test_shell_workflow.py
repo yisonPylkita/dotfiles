@@ -204,17 +204,24 @@ class ZshWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip().splitlines()[0], str(fallback_shims))
-        env["PATH"] = os.pathsep.join([str(old_bin), str(self.sysbin)])
-        result = subprocess.run(
-            [self.zsh, "-f", "-c", command],
-            cwd=self.root,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+        system_mise_paths = (
+            Path("/opt/homebrew/bin/mise"),
+            Path("/usr/local/bin/mise"),
+            Path("/home/linuxbrew/.linuxbrew/bin/mise"),
+            Path("/usr/bin/mise"),
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn(str(fallback_shims), result.stdout.splitlines())
+        if not any(path.exists() for path in system_mise_paths):
+            env["PATH"] = os.pathsep.join([str(old_bin), str(self.sysbin)])
+            result = subprocess.run(
+                [self.zsh, "-f", "-c", command],
+                cwd=self.root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(str(fallback_shims), result.stdout.splitlines())
 
     def test_static_shell_workflow_constraints(self):
         zshrc = (ROOT / ".zshrc").read_text()

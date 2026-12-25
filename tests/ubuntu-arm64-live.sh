@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC1091,SC2024,SC2337
+# shellcheck disable=SC1091,SC2016,SC2024,SC2337
 set -euo pipefail
 
 staging="${1:-/tmp/dotfiles}"
 evidence="/tmp/dotfiles-live-evidence"
 standard_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-expected_key_sha="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
+expected_signer_sha="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
 
 fail() {
 	printf 'FAIL: %s\n' "$*" >&2
@@ -206,7 +206,7 @@ section "Verifying Mise installation, links and configuration"
 dpkg-query -W -f='${Status}\n' mise | grep -q 'install ok installed' || fail "mise apt package missing"
 apt-cache policy mise | grep -q 'mise.jdx.dev/deb' || fail "mise package did not come from mise.jdx.dev/deb"
 [[ -f /etc/apt/keyrings/mise-archive-keyring.asc ]] || fail "Mise APT keyring missing"
-assert_eq "$(configured_hash /etc/apt/keyrings/mise-archive-keyring.asc)" "$expected_key_sha" "Mise keyring checksum"
+assert_eq "$(configured_hash /etc/apt/keyrings/mise-archive-keyring.asc)" "$expected_signer_sha" "Mise keyring checksum"
 grep -Fqx 'deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.asc] https://mise.jdx.dev/deb stable main' \
 	/etc/apt/sources.list.d/mise.list || fail "Mise APT source is wrong"
 for file in .zshrc .zshenv .zprofile .config/mise/conf.d/00-dotfiles.toml; do
