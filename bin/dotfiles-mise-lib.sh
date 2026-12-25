@@ -31,7 +31,7 @@ dotfiles_prepare_cli_environment() {
 		printf 'Error: tracked Mise configuration is missing: %s\n' "$DOTFILES_TRACKED_CONFIG" >&2
 		return 1
 	fi
-	if [[ ! -L "$DOTFILES_MISE_CONFIG_FILE" || ! -f "$DOTFILES_TRACKED_CONFIG" || ! "$DOTFILES_MISE_CONFIG_FILE" -ef "$DOTFILES_TRACKED_CONFIG" ]]; then
+	if [[ ! -L "$DOTFILES_MISE_CONFIG_FILE" || ! "$DOTFILES_MISE_CONFIG_FILE" -ef "$DOTFILES_TRACKED_CONFIG" ]]; then
 		printf 'Error: Mise global config fragment must be a symlink to the tracked configuration: %s (expected %s). Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
 		return 1
 	fi

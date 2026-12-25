@@ -36,18 +36,13 @@ resolve_script_dir() {
 repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
 source "$repo_dir/bin/dotfiles-mise-lib.sh"
 dotfiles_init_env "$repo_dir"
-dotfiles_prepare_cli_environment install || exit 1
+dotfiles_prepare_cli_environment install
 mise_bin="$DOTFILES_MISE_SELECTED_BIN"
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-install.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
-declared_status=0
-managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG")" || declared_status=$?
-if ((declared_status != 0)); then
-	printf 'Error: could not read managed tool declarations from Mise config (exit %s).\n' "$declared_status" >&2
-	exit "$declared_status"
-fi
+managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG")"
 if [[ -z "$managed_keys" ]]; then
 	printf 'Error: no tool declarations found in %s.\n' "$DOTFILES_TRACKED_CONFIG" >&2
 	exit 1
@@ -59,11 +54,4 @@ while IFS= read -r tool; do
 	set -- "$@" "$tool"
 done <<< "$managed_keys"
 
-install_status=0
-"$mise_bin" "$@" || install_status=$?
-if ((install_status != 0)); then
-	printf 'Error: Mise failed to install dotfiles-managed CLI tools (exit %s). If an upstream release asset is unavailable, pin a known working version in .config/mise/conf.d/00-dotfiles.toml and rerun setup or dotfiles-cli-install.\n' "$install_status" >&2
-	exit "$install_status"
-fi
-
-exit 0
+"$mise_bin" "$@"

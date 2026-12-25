@@ -22,10 +22,9 @@ while (( $# > 0 )); do
 	esac
 done
 
-home_dir="$HOME"
-config_home="${XDG_CONFIG_HOME:-$home_dir/.config}"
-state_home="${XDG_STATE_HOME:-$home_dir/.local/state}"
-zsh_dir="${ZDOTDIR:-$home_dir}"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+zsh_dir="${ZDOTDIR:-$HOME}"
 mise_config_dir="${MISE_CONFIG_DIR:-$config_home/mise}"
 
 link_sources=()
@@ -51,37 +50,36 @@ add_empty() {
 add_link "$repo_dir/.zshrc" "$zsh_dir/.zshrc"
 add_link "$repo_dir/.zshenv" "$zsh_dir/.zshenv"
 add_link "$repo_dir/.zprofile" "$zsh_dir/.zprofile"
-add_empty "$home_dir/.zsh_local"
-add_empty "$home_dir/.zshenv_local"
-add_empty "$home_dir/.config/dotfiles/setup.local.bash"
+add_empty "$HOME/.zsh_local"
+add_empty "$HOME/.zshenv_local"
+add_empty "$HOME/.config/dotfiles/setup.local.bash"
 
 if [[ "$full_setup" == true ]]; then
-	add_link "$repo_dir/bin/dotfiles-cli-install" "$home_dir/.local/bin/dotfiles-cli-install"
-	add_link "$repo_dir/bin/dotfiles-cli-update" "$home_dir/.local/bin/dotfiles-cli-update"
-	add_link "$repo_dir/bin/dotfiles-rustup-update" "$home_dir/.local/bin/dotfiles-rustup-update"
-	add_link "$repo_dir/bin/rustup-report" "$home_dir/.local/bin/rustup-report"
-	add_link "$repo_dir/bin/zellij-fork" "$home_dir/.local/bin/zellij-fork"
+	add_link "$repo_dir/bin/dotfiles-cli-install" "$HOME/.local/bin/dotfiles-cli-install"
+	add_link "$repo_dir/bin/dotfiles-cli-update" "$HOME/.local/bin/dotfiles-cli-update"
+	add_link "$repo_dir/bin/dotfiles-rustup-update" "$HOME/.local/bin/dotfiles-rustup-update"
+	add_link "$repo_dir/bin/rustup-report" "$HOME/.local/bin/rustup-report"
+	add_link "$repo_dir/bin/zellij-fork" "$HOME/.local/bin/zellij-fork"
 	add_link "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" "$mise_config_dir/conf.d/00-dotfiles.toml"
 	add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
 	add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
-	add_link "$repo_dir/nvim/init.vim" "$home_dir/.vimrc"
+	add_link "$repo_dir/nvim/init.vim" "$HOME/.vimrc"
 	add_link "$repo_dir/.config/ghostty/config.ghostty" "$config_home/ghostty/config.ghostty"
 	add_link "$repo_dir/opencode/commands/web-debug.md" "$config_home/opencode/commands/web-debug.md"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/index.ts" "$config_home/opencode/plugins/deepseek-pricing/index.ts"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/schedule.mjs" "$config_home/opencode/plugins/deepseek-pricing/schedule.mjs"
 	add_link "$repo_dir/opencode/plugins/deepseek-pricing/tui.tsx" "$config_home/opencode/plugins/deepseek-pricing/tui.tsx"
 	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$config_home/opencode/skills/system-audit/SKILL.md"
-	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$home_dir/.claude/skills/system-audit/SKILL.md"
-	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$home_dir/.agents/skills/system-audit/SKILL.md"
+	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$HOME/.claude/skills/system-audit/SKILL.md"
+	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$HOME/.agents/skills/system-audit/SKILL.md"
 	add_seed "$repo_dir/.config/cd4a/config.json" "$config_home/cd4a/config.json"
 	ai_generated_file="$config_home/ai/AGENTS.md"
-	add_link "$ai_generated_file" "$home_dir/.claude/CLAUDE.md"
+	add_link "$ai_generated_file" "$HOME/.claude/CLAUDE.md"
 	add_link "$ai_generated_file" "$config_home/opencode/AGENTS.md"
 
-	mise_fragment_source="$repo_dir/.config/mise/conf.d/00-dotfiles.toml"
 	mise_fragment_target="$mise_config_dir/conf.d/00-dotfiles.toml"
 	if [[ -e "$mise_fragment_target" || -L "$mise_fragment_target" ]]; then
-		if [[ ! -L "$mise_fragment_target" || ! "$mise_fragment_target" -ef "$mise_fragment_source" ]]; then
+		if [[ ! -L "$mise_fragment_target" || ! "$mise_fragment_target" -ef "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" ]]; then
 			printf 'Error: refusing to replace unrelated Mise configuration fragment: %s\nMove or remove it, then rerun setup-config.sh --gui.\n' "$mise_fragment_target" >&2
 			exit 1
 		fi

@@ -15,11 +15,25 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install shellcheck and zsh
         run: sudo apt-get update && sudo apt-get install -y shellcheck zsh
-      - name: ShellCheck
-        run: shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/rustup-report
-      - name: Bash syntax
-        run: bash -n new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/rustup-report
+      - name: ShellCheck and Bash syntax
+        run: |
+          bash_files=(
+            new.bash
+            setup-config.sh
+            bin/dotfiles-cli-install
+            bin/dotfiles-cli-update
+            bin/dotfiles-mise-lib.sh
+            bin/dotfiles-rustup-update
+            bin/rustup-report
+          )
+          shellcheck -x "${bash_files[@]}"
+          for file in "${bash_files[@]}"; do
+            bash -n "$file"
+          done
       - name: Zsh syntax
-        run: zsh -n .zshrc .zshenv .zprofile
+        run: |
+          for file in .zshrc .zshenv .zprofile; do
+            zsh -n "$file"
+          done
       - name: JavaScript syntax
         run: node --check opencode/plugins/deepseek-pricing/schedule.mjs

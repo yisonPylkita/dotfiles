@@ -62,108 +62,39 @@ RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
 optional_failed=false
 
-AI_CHROME_URL="https://github.com/yisonPylkita/ai-chrome.git"
-
-ai_chrome_fail() {
-	local dest="$1"
-	local reason="$2"
-	local inspect_command="$3"
-	printf 'Error: %s %s.\nSetup stopped.\nInspect with: %s\n' "$dest" "$reason" "$inspect_command" >&2
-	return 1
-}
-
-is_expected_ai_chrome_remote() {
-	local url="$1"
-	while [[ "$url" == */ ]]; do
-		url="${url%/}"
-	done
-	url="${url%.git}"
-	case "$url" in
-		"https://github.com/yisonPylkita/ai-chrome"|"git@github.com:yisonPylkita/ai-chrome"|"ssh://git@github.com/yisonPylkita/ai-chrome")
-			return 0
-			;;
-	esac
-	return 1
-}
-
 sync_ai_chrome() {
 	local dest="$HOME/ai-chrome"
-	local branch="main"
-	local top_level remote_url git_dir branch_name current_head remote_tip
-	if ! command -v git >/dev/null 2>&1; then
-		printf 'Error: git is required to synchronize %s.\n' "$dest" >&2
-		return 1
-	fi
+	local top remote git_dir status
 	if [[ ! -e "$dest" && ! -L "$dest" ]]; then
-		if ! git clone --branch "$branch" "$AI_CHROME_URL" "$dest"; then
-			ai_chrome_fail "$dest" "could not be cloned from $AI_CHROME_URL" "git clone $AI_CHROME_URL \"$dest\""
-			return 1
+		git clone --branch main https://github.com/yisonPylkita/ai-chrome.git "$dest" || return 1
+		[[ -f "$dest/setup.sh" ]] || { printf 'Error: %s is missing setup.sh.\n' "$dest" >&2; return 1; }
+		return
+	fi
+	[[ -d "$dest" && ! -L "$dest" ]] || { printf 'Error: %s is not a Git checkout.\n' "$dest" >&2; return 1; }
+	(
+		cd "$dest" || exit 1
+		top="$(git rev-parse --show-toplevel 2>/dev/null)" || { printf 'Error: %s is not a Git checkout.\n' "$dest" >&2; exit 1; }
+		[[ "$(cd -P "$top" && pwd -P)" == "$(pwd -P)" ]] || { printf 'Error: %s is not the expected Git repository root.\n' "$dest" >&2; exit 1; }
+		remote="$(git config --get remote.origin.url 2>/dev/null)" || { printf 'Error: %s has no origin remote.\n' "$dest" >&2; exit 1; }
+		remote="${remote%/}"
+		remote="${remote%.git}"
+		case "$remote" in
+			https://github.com/yisonPylkita/ai-chrome|git@github.com:yisonPylkita/ai-chrome|ssh://git@github.com/yisonPylkita/ai-chrome) ;;
+			*) printf 'Error: %s has an unexpected origin remote: %s\n' "$dest" "$remote" >&2; exit 1 ;;
+		esac
+		[[ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" == main ]] || { printf 'Error: %s must be on branch main.\n' "$dest" >&2; exit 1; }
+		git_dir="$(git rev-parse --absolute-git-dir)" || exit 1
+		if [[ -e "$git_dir/index.lock" || -e "$git_dir/MERGE_HEAD" || -e "$git_dir/CHERRY_PICK_HEAD" || -e "$git_dir/REVERT_HEAD" || -e "$git_dir/BISECT_LOG" || -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" ]]; then
+			printf 'Error: %s has a Git operation in progress.\n' "$dest" >&2
+			exit 1
 		fi
-	elif [[ ! -d "$dest" || -L "$dest" ]]; then
-		ai_chrome_fail "$dest" "is not a Git repository checkout" "ls -la \"$dest\""
-		return 1
-	fi
-	if ! top_level="$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null)"; then
-		ai_chrome_fail "$dest" "is not a Git repository root" "git -C \"$dest\" status"
-		return 1
-	fi
-	if [[ "$(cd -P "$dest" && pwd -P)" != "$(cd -P "$top_level" && pwd -P)" ]]; then
-		ai_chrome_fail "$dest" "is not the expected Git repository root" "git -C \"$dest\" rev-parse --show-toplevel"
-		return 1
-	fi
-	if ! remote_url="$(git -C "$dest" config --get remote.origin.url 2>/dev/null)"; then
-		ai_chrome_fail "$dest" "has no origin remote" "git -C \"$dest\" remote -v"
-		return 1
-	fi
-	if ! is_expected_ai_chrome_remote "$remote_url"; then
-		ai_chrome_fail "$dest" "has unexpected origin remote: $remote_url" "git -C \"$dest\" remote -v"
-		return 1
-	fi
-	if ! git_dir="$(git -C "$dest" rev-parse --absolute-git-dir 2>/dev/null)"; then
-		ai_chrome_fail "$dest" "is not a Git repository root" "git -C \"$dest\" status"
-		return 1
-	fi
-	if [[ -e "$git_dir/index.lock" || -e "$git_dir/MERGE_HEAD" || -e "$git_dir/CHERRY_PICK_HEAD" || -e "$git_dir/REVERT_HEAD" || -e "$git_dir/BISECT_LOG" || -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" ]]; then
-		ai_chrome_fail "$dest" "has a Git operation in progress" "git -C \"$dest\" status"
-		return 1
-	fi
-	if ! branch_name="$(git -C "$dest" symbolic-ref --quiet --short HEAD 2>/dev/null)"; then
-		ai_chrome_fail "$dest" "is on a detached HEAD, expected branch $branch" "git -C \"$dest\" status"
-		return 1
-	fi
-	if [[ "$branch_name" != "$branch" ]]; then
-		ai_chrome_fail "$dest" "is on branch $branch_name, expected $branch" "git -C \"$dest\" branch --show-current"
-		return 1
-	fi
-	if [[ -n "$(git -C "$dest" status --porcelain)" ]]; then
-		printf 'Error: %s contains local changes.\nSetup stopped to preserve your work.\nInspect with: git -C "%s" status\n' "$dest" "$dest" >&2
-		return 1
-	fi
-	if ! git -C "$dest" fetch origin "$branch"; then
-		ai_chrome_fail "$dest" "could not fetch origin $branch" "git -C \"$dest\" fetch origin $branch"
-		return 1
-	fi
-	current_head="$(git -C "$dest" rev-parse HEAD)"
-	remote_tip="$(git -C "$dest" rev-parse FETCH_HEAD)"
-	if [[ "$current_head" != "$remote_tip" ]]; then
-		if ! git -C "$dest" merge-base --is-ancestor HEAD "$remote_tip"; then
-			if git -C "$dest" merge-base --is-ancestor "$remote_tip" HEAD; then
-				ai_chrome_fail "$dest" "has local commits not on origin/$branch" "git -C \"$dest\" log origin/$branch..HEAD"
-			else
-				ai_chrome_fail "$dest" "has history diverged from origin/$branch" "git -C \"$dest\" status"
-			fi
-			return 1
-		fi
-		if ! git -C "$dest" merge --ff-only FETCH_HEAD; then
-			ai_chrome_fail "$dest" "could not fast-forward to origin/$branch" "git -C \"$dest\" status"
-			return 1
-		fi
-	fi
-	if [[ ! -f "$dest/setup.sh" ]]; then
-		ai_chrome_fail "$dest" "is missing setup.sh after synchronization" "ls -la \"$dest\""
-		return 1
-	fi
-	return 0
+		status="$(git status --porcelain --untracked-files=all)" || { printf 'Error: git status failed in %s.\n' "$dest" >&2; exit 1; }
+		[[ -z "$status" ]] || { printf 'Error: %s contains local changes. Resolve them manually with git status.\n' "$dest" >&2; exit 1; }
+		git fetch origin main || { printf 'Error: cannot fetch ai-chrome main for %s.\n' "$dest" >&2; exit 1; }
+		git merge-base --is-ancestor HEAD FETCH_HEAD || { printf 'Error: %s has unpublished or divergent commits. Resolve them manually.\n' "$dest" >&2; exit 1; }
+		git merge --ff-only FETCH_HEAD || { printf 'Error: cannot fast-forward %s.\n' "$dest" >&2; exit 1; }
+		[[ -f setup.sh ]] || { printf 'Error: %s is missing setup.sh.\n' "$dest" >&2; exit 1; }
+	)
 }
 
 get_system_type() {
@@ -504,7 +435,6 @@ if [[ ! -f "$DOTFILES_DIR/setup-config.sh" ]]; then
 	exit 1
 fi
 
-set +x
 if [[ "$GUI_SETUP" == true ]]; then
 	bash "$DOTFILES_DIR/setup-config.sh" --gui
 else
@@ -514,12 +444,7 @@ fi
 if [[ "$GUI_SETUP" == true ]]; then
 	echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
 	export DOTFILES_MISE_BIN="$MISE_BIN"
-	cli_status=0
-	"$DOTFILES_DIR/bin/dotfiles-cli-install" || cli_status=$?
-	if ((cli_status != 0)); then
-		printf 'Error: required Mise-managed CLI provisioning failed (exit %s).\n' "$cli_status" >&2
-		exit "$cli_status"
-	fi
+	"$DOTFILES_DIR/bin/dotfiles-cli-install"
 	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
 	if ! command -v opencode >/dev/null 2>&1; then
 		if [[ $SYSTEM_TYPE == "MacOS" ]]; then
@@ -595,7 +520,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 	install_nerd_font
 fi
 
-set +x
 if [[ -f "$HOME/.config/dotfiles/setup.local.bash" ]]; then
 	# shellcheck source=/dev/null
 	source "$HOME/.config/dotfiles/setup.local.bash"
