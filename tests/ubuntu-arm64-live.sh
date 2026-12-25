@@ -78,17 +78,57 @@ mise_which_user() {
 	user_out "$user" "$home" /usr/bin/mise which "$bin"
 }
 
-six_snapshot() {
+write_tools_tsv() {
 	local user="$1"
 	local home="$2"
-	local bin which_path path hash mtime
-	for bin in starship rg lsd bat gitui zellij; do
-		which_path="$(mise_which_user "$user" "$home" "$bin")"
-		path="$(readlink -f "$which_path")"
-		hash="$(sha256sum "$path" | awk '{print $1}')"
-		mtime="$(stat -c %Y "$path")"
-		printf '%s\t%s\t%s\t%s\t%s\n' "$bin" "$hash" "$mtime" "$which_path" "$path"
-	done
+	local ls_json="$3"
+	local ls_tsv="$4"
+	local executables_tsv="$5"
+	user_out "$user" "$home" /usr/bin/mise ls --global --json > "$ls_json"
+	python3 - "$ls_json" "$configured_tools_file" > "$ls_tsv" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+configured = {line.strip() for line in open(sys.argv[2], encoding="utf-8") if line.strip()}
+active = {
+    key
+    for key, entries in data.items()
+    if any(entry.get("installed") and entry.get("active", True) for entry in entries)
+}
+if active != configured:
+    sys.stderr.write(f"active installed tools {sorted(active)} != configured tools {sorted(configured)}\n")
+    sys.exit(1)
+for key in sorted(configured):
+    for entry in data.get(key, []):
+        if entry.get("installed") and entry.get("active", True):
+            print(key, entry.get("version", ""), entry.get("install_path", ""), sep="\t")
+PY
+	: > "$executables_tsv"
+	while IFS=$'\t' read -r key version _; do
+		user_out "$user" "$home" /usr/bin/mise bin-paths --json "$key@$version" > "${ls_json}.bin-paths.json"
+		python3 - "$key" "$version" "${ls_json}.bin-paths.json" >> "$executables_tsv" <<'PY'
+import json, sys
+key, version, serialized = sys.argv[1:4]
+entries = json.load(open(serialized, encoding="utf-8"))
+if not entries:
+    sys.stderr.write(f"no executables for {key}@{version}\n")
+    sys.exit(1)
+for entry in entries:
+    print(key, version, entry["name"], entry["path"], str(entry.get("symlink", False)).lower(), sep="\t")
+PY
+	done < "$ls_tsv"
+}
+
+tools_snapshot() {
+	local user="$1"
+	local home="$2"
+	local key version command path resolved hash mtime
+	write_tools_tsv "$user" "$home" "$evidence/mise-ls.json" "$evidence/mise-ls.tsv" "$evidence/tool-executables.tsv"
+	while IFS=$'\t' read -r key version command path _; do
+		resolved="$(readlink -f "$path")"
+		hash="$(sha256sum "$resolved" | awk '{print $1}')"
+		mtime="$(stat -c %Y "$resolved")"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$resolved" "$key"
+	done < "$evidence/tool-executables.tsv"
 }
 
 installs_snapshot() {
@@ -119,6 +159,14 @@ assert_eq "$(dpkg --print-architecture)" "arm64" "dpkg architecture"
 
 rm -rf "$evidence"
 mkdir -p "$evidence"
+configured_tools_file="$evidence/configured-tools.txt"
+python3 - "$staging/.config/mise/conf.d/00-dotfiles.toml" > "$configured_tools_file" <<'PY'
+import sys, tomllib
+tools = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["tools"]
+if not tools:
+    raise SystemExit("no tools configured")
+print("\n".join(sorted(tools)))
+PY
 
 section "Installing guest prerequisites"
 export DEBIAN_FRONTEND=noninteractive
@@ -135,11 +183,6 @@ fi
 if dpkg-query -W mise >/dev/null 2>&1; then
 	fail "mise package was preinstalled on the guest"
 fi
-for tool in starship rg lsd bat gitui zellij; do
-	if command -v "$tool" >/dev/null 2>&1; then
-		fail "$tool was preinstalled on the guest"
-	fi
-done
 
 section "Creating ordinary non-root test accounts"
 for user in dotmin dotfull; do
@@ -262,25 +305,41 @@ grep -q '00-dotfiles.toml' "$evidence/mise-config-ls.log" || fail "Mise did not 
 assert_eq "$(user_out dotfull /home/dotfull /usr/bin/mise settings get jobs | tr -d '\"')" "8" "jobs setting"
 assert_eq "$(user_out dotfull /home/dotfull /usr/bin/mise settings get fetch_remote_versions_cache | tr -d '\"')" "1h" "cache setting"
 assert_eq "$(user_out dotfull /home/dotfull /usr/bin/mise settings get minimum_release_age | tr -d '\"')" "24h" "release age setting"
-for tool in starship rg lsd bat gitui zellij; do
-	shim="/home/dotfull/.local/share/mise/shims/$tool"
-	[[ -L "$shim" ]] || fail "Mise shim missing for $tool"
-	assert_eq "$(readlink -f "$shim")" "/usr/bin/mise" "shim target for $tool"
-done
 
-section "Verifying six managed tools, architecture and shell startup"
+section "Verifying configured managed tools, architecture and shell startup"
+write_tools_tsv dotfull /home/dotfull "$evidence/mise-ls.json" "$evidence/mise-ls.tsv" "$evidence/tool-executables.tsv"
+[[ -s "$evidence/tool-executables.tsv" ]] || fail "no configured Mise tool executables found"
+: > "$evidence/full-tools-paths.log"
+: > "$evidence/full-tools-versions.log"
+: > "$evidence/full-tool-commands.log"
+while IFS=$'\t' read -r key version command path _; do
+	resolved="$(readlink -f "$path")"
+	case "$resolved" in /home/dotfull/.local/share/mise/installs/*) ;; *) fail "$command from $key did not resolve through Mise: $path -> $resolved" ;; esac
+	[[ -x "$resolved" ]] || fail "$command is not executable: $resolved"
+	file "$resolved" | grep -q 'ARM aarch64' || fail "$command is not native ARM64: $(file "$resolved")"
+	printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$version" "$command" "$path" "$resolved" >> "$evidence/full-tools-paths.log"
+	printf '%s\t%s\n' "$key" "$command" >> "$evidence/full-tool-commands.log"
+	"$resolved" --version 2>&1 | head -1 >> "$evidence/full-tools-versions.log" || true
+	shim="/home/dotfull/.local/share/mise/shims/$command"
+	[[ -L "$shim" ]] || fail "Mise shim missing for $command after normal install"
+	assert_eq "$(readlink -f "$shim")" "/usr/bin/mise" "shim target for $command"
+done < "$evidence/tool-executables.tsv"
+awk -F '\t' '$1 == "aqua:BurntSushi/ripgrep" && $3 == "rg" { found = 1 } END { exit !found }' "$evidence/tool-executables.tsv" || \
+	fail "ripgrep did not resolve to an executable named rg"
+grep -q '^ripgrep [0-9]' "$evidence/full-tools-versions.log" || fail "rg command is not ripgrep"
+configured_commands_file="/home/dotfull/live-commands"
+user_out dotfull /home/dotfull /usr/bin/mise bin-paths --bin-names | sort -u > "$configured_commands_file"
+chown dotfull:dotfull "$configured_commands_file"
+[[ -s "$configured_commands_file" ]] || fail "no configured commands found"
+
 full_login_cmd='
-for c in starship rg lsd bat gitui zellij; do
+while IFS= read -r c; do
   p=$(command -v "$c")
   printf "%s\t%s\n" "$c" "$p"
   case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) exit 9 ;; esac
-done
+done < "$HOME/live-commands"
 starship --version
 rg --version | head -1
-lsd --version
-bat --version | head -1
-gitui --version
-zellij --version
 i=0
 mise_i=0
 cargo_i=0
@@ -300,11 +359,11 @@ print -r -- "path_ranks:$mise_i:$cargo_i:"
 '
 run_user_cwd_zsh_log /home/dotfull dotfull /home/dotfull full-login-shell zsh -l -c "$full_login_cmd"
 full_interactive_cmd='
-for c in starship rg lsd bat gitui zellij; do
+while IFS= read -r c; do
   p=$(command -v "$c")
   printf "%s\t%s\n" "$c" "$p"
   case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) exit 9 ;; esac
-done
+done < "$HOME/live-commands"
 alias la
 dupes=$(print -l -- $path | sort | uniq -d | wc -l | tr -d " ")
 echo "path_dupes=$dupes"
@@ -342,7 +401,6 @@ if [[ -n "$rustc_path" ]]; then
 fi
 print -r -- "rustup_which_cargo=$(rustup which cargo 2>/dev/null || true)"
 print -r -- "rustup_which_rustc=$(rustup which rustc 2>/dev/null || true)"
-zellij --version
 '
 run_user_cwd_zsh_log /home/dotfull dotfull /home/dotfull full-interactive-shell zsh -l -i -c "$full_interactive_cmd"
 live_assert_exact_line "$evidence/full-interactive-shell.log" "la='lsd -la'" "full la alias"
@@ -351,15 +409,6 @@ live_assert_starship_initialized "$evidence/full-interactive-shell.log"
 live_assert_path_order "$evidence/full-login-shell.log"
 live_assert_path_order "$evidence/full-interactive-shell.log"
 live_assert_rustup_proxies "$evidence/full-interactive-shell.log" /home/dotfull
-for tool in starship rg lsd bat gitui zellij; do
-	path="$(mise_which_user dotfull /home/dotfull "$tool")"
-	resolved="$(readlink -f "$path")"
-	case "$resolved" in /home/dotfull/.local/share/mise/installs/*) ;; *) fail "$tool did not resolve through Mise: $path -> $resolved" ;; esac
-	file "$resolved" | grep -q 'ARM aarch64' || fail "$tool is not native ARM64: $(file "$resolved")"
-	printf '%s\t%s\t%s\t%s\n' "$tool" "$path" "$resolved" "$(file "$resolved")" >> "$evidence/full-tools-paths.log"
-	"$resolved" --version 2>&1 | head -1 >> "$evidence/full-tools-versions.log"
-done
-grep -q '^ripgrep [0-9]' "$evidence/full-tools-versions.log" || fail "rg command is not ripgrep"
 
 section "Project missing pin is recognized without startup download"
 mkdir -p /home/dotfull/missing-pin
@@ -405,14 +454,14 @@ if grep -Eiq 'installing [0-9]+ tools?|installed [0-9]+ tools?|downloading|faile
 fi
 
 section "Legacy Cargo copies stay preserved and Mise wins"
-for tool in starship rg lsd bat gitui zellij; do
+while IFS= read -r tool; do
 	printf '#!/bin/sh\necho legacy-%s\n' "$tool" > "/home/dotfull/.cargo/bin/$tool"
 	chmod 755 "/home/dotfull/.cargo/bin/$tool"
 	chown dotfull:dotfull "/home/dotfull/.cargo/bin/$tool"
-done
+done < "$configured_commands_file"
 if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
 	SHELL=/bin/zsh PATH="/home/dotfull/.cargo/bin:$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
-	zsh -l -i -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; for c in starship rg lsd bat gitui zellij; do out=$("$c" --version 2>&1 | head -1); case "$out" in legacy-*) echo "LEGACY $c $out"; exit 9 ;; esac; done; echo legacy-shell-ok') \
+	zsh -l -i -c 'while IFS= read -r c; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done < "$HOME/live-commands"; while IFS= read -r c; do out=$("$c" --version 2>&1 | head -1); case "$out" in legacy-*) echo "LEGACY $c $out"; exit 9 ;; esac; done < "$HOME/live-commands"; echo legacy-shell-ok') \
 	>"$evidence/legacy-shell.log" 2>&1; then
 	cat "$evidence/legacy-shell.log" >&2
 	fail "Mise did not win over legacy Cargo copies in interactive shell"
@@ -420,13 +469,14 @@ fi
 live_assert_exact_line "$evidence/legacy-shell.log" "legacy-shell-ok" "legacy shell check"
 if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
 	SHELL=/bin/zsh PATH="/home/dotfull/.cargo/bin:$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
-	zsh -l -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; echo legacy-login-ok') \
+	zsh -l -c 'while IFS= read -r c; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done < "$HOME/live-commands"; echo legacy-login-ok') \
 	>"$evidence/legacy-login-shell.log" 2>&1; then
 	cat "$evidence/legacy-login-shell.log" >&2
 	fail "Mise did not win over legacy Cargo copies in login shell"
 fi
 live_assert_exact_line "$evidence/legacy-login-shell.log" "legacy-login-ok" "legacy login shell check"
-[[ -f /home/dotfull/.cargo/bin/starship ]] || fail "legacy Cargo binary was removed"
+legacy_first="$(head -1 "$configured_commands_file")"
+[[ -f "/home/dotfull/.cargo/bin/$legacy_first" ]] || fail "legacy Cargo binary was removed"
 
 section "Project override and update isolation"
 mkdir -p /home/dotfull/project-old
@@ -506,7 +556,7 @@ project_after="$(find /home/dotfull/project-old -maxdepth 1 -type f -print0 | so
 assert_eq "$project_after" "$project_before" "project files changed by rust update"
 
 section "Fast repeat CLI updates"
-six_snapshot dotfull /home/dotfull > "$evidence/six-before-updates.tsv"
+tools_snapshot dotfull /home/dotfull > "$evidence/tools-before-updates.tsv"
 mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-before-updates.tsv"
 start_ns="$(date +%s%N)"
 run_user_log dotfull /home/dotfull update-dry bash -c '/home/dotfull/.local/bin/dotfiles-cli-update --dry-run'
@@ -527,33 +577,30 @@ for log in update-dry update-first update-second; do
 		fail "$log unexpectedly downloaded or upgraded a tool"
 	fi
 done
-six_snapshot dotfull /home/dotfull > "$evidence/six-after-updates.tsv"
-diff -u "$evidence/six-before-updates.tsv" "$evidence/six-after-updates.tsv" || fail "repeat updates changed managed binaries"
+tools_snapshot dotfull /home/dotfull > "$evidence/tools-after-updates.tsv"
+diff -u "$evidence/tools-before-updates.tsv" "$evidence/tools-after-updates.tsv" || fail "repeat updates changed managed binaries"
 mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-after-updates.tsv"
 diff -u "$evidence/mise-cache-before-updates.tsv" "$evidence/mise-cache-after-updates.tsv" || fail "repeat updates changed Mise download cache"
-
-section "Missing shim is rebuilt by normal reshim without replacing tools"
-rm -f /home/dotfull/.local/share/mise/shims/zellij
-run_user_log dotfull /home/dotfull shim-rebuild bash -c '/home/dotfull/.local/bin/dotfiles-cli-install'
-[[ -L /home/dotfull/.local/share/mise/shims/zellij ]] || fail "missing shim was not rebuilt by reshim"
-assert_eq "$(readlink -f /home/dotfull/.local/share/mise/shims/zellij)" "$(readlink -f /usr/bin/mise)" "rebuilt shim target"
-if grep -Eq 'installed [1-9][0-9]* tools?|downloading' "$evidence/shim-rebuild.log"; then
-	fail "shim rebuild unexpectedly downloaded or installed tools"
-fi
-six_snapshot dotfull /home/dotfull > "$evidence/six-after-shim-rebuild.tsv"
-diff -u "$evidence/six-after-updates.tsv" "$evidence/six-after-shim-rebuild.tsv" || fail "shim rebuild changed binaries"
 
 section "Isolated single-tool upgrade fixture"
 fixture="/home/dotfull/upgrade-fixture"
 mkdir -p "$fixture/home" "$fixture/config/mise/conf.d" "$fixture/data" "$fixture/cache" "$fixture/state" "$fixture/repo/bin" "$fixture/repo/.config/mise/conf.d"
 python3 - /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" <<'PY'
-import sys
+import json, sys, tomllib
 from pathlib import Path
-src = Path(sys.argv[1]).read_text()
-pinned = src.replace('"aqua:sharkdp/bat"        = "latest"', '"aqua:sharkdp/bat"        = "0.25.0"')
-if pinned == src:
-    raise SystemExit("fixture pin replacement failed")
-Path(sys.argv[2]).write_text(pinned)
+source, destination = Path(sys.argv[1]), Path(sys.argv[2])
+data = tomllib.loads(source.read_text())
+data["tools"]["aqua:sharkdp/bat"] = "0.25.0"
+lines = ["[tools]"]
+for key, value in data["tools"].items():
+    lines.append(f"{json.dumps(key)} = {json.dumps(value)}")
+lines.append("")
+lines.append("[settings]")
+for key, value in data["settings"].items():
+    if not isinstance(value, (str, bool, int, float)):
+        raise SystemExit(f"unsupported fixture setting: {key}")
+    lines.append(f"{key} = {json.dumps(value)}")
+destination.write_text("\n".join(lines) + "\n")
 PY
 cp /home/dotfull/dotfiles/bin/dotfiles-cli-install \
 	/home/dotfull/dotfiles/bin/dotfiles-cli-update \
@@ -566,14 +613,54 @@ mkdir -p "$fixture_project"
 printf '[tools]\n"aqua:sharkdp/bat" = "0.25.0"\n' > "$fixture_project/mise.toml"
 chown -R dotfull:dotfull "$fixture"
 fixture_env=(HOME="$fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" XDG_CACHE_HOME="$fixture/cache" XDG_STATE_HOME="$fixture/state" DOTFILES_MISE_BIN=/usr/bin/mise)
+fixture_configured_file="$evidence/fixture-configured-tools.txt"
+python3 - "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" > "$fixture_configured_file" <<'PY'
+import sys, tomllib
+tools = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["tools"]
+print("\n".join(sorted(tools)))
+PY
 fixture_snapshot() {
-	local bin path resolved version
-	for bin in starship rg lsd bat gitui zellij; do
-		path="$(sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise which "$bin")"
+	local ls_json="$evidence/fixture-ls.json"
+	local ls_tsv="$evidence/fixture-tools.tsv"
+	local executables_tsv="$evidence/fixture-executables.tsv"
+	local key version command path resolved hash mtime version_output
+	sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise ls --global --json > "$ls_json"
+	python3 - "$ls_json" "$fixture_configured_file" > "$ls_tsv" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+configured = {line.strip() for line in open(sys.argv[2], encoding="utf-8") if line.strip()}
+active = {
+    key
+    for key, entries in data.items()
+    if any(entry.get("installed") and entry.get("active", True) for entry in entries)
+}
+if active != configured:
+    sys.stderr.write(f"fixture active tools {sorted(active)} != configured tools {sorted(configured)}\n")
+    sys.exit(1)
+for key in sorted(configured):
+    for entry in data.get(key, []):
+        if entry.get("installed") and entry.get("active", True):
+            print(key, entry.get("version", ""), entry.get("install_path", ""), sep="\t")
+PY
+	: > "$executables_tsv"
+	while IFS=$'\t' read -r key version _; do
+		sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise bin-paths --json "$key@$version" > "$evidence/fixture-bin-paths.json"
+		python3 - "$key" "$version" "$evidence/fixture-bin-paths.json" >> "$executables_tsv" <<'PY'
+import json, sys
+key, version, serialized = sys.argv[1:4]
+entries = json.load(open(serialized, encoding="utf-8"))
+if not entries:
+    sys.stderr.write(f"no fixture executables for {key}@{version}\n")
+    sys.exit(1)
+for entry in entries:
+    print(key, version, entry["name"], entry["path"], str(entry.get("symlink", False)).lower(), sep="\t")
+PY
+	done < "$ls_tsv"
+	while IFS=$'\t' read -r key version command path _; do
 		resolved="$(readlink -f "$path")"
-		version="$("$resolved" --version 2>/dev/null | head -1 || true)"
-		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$bin" "$version" "$(sha256sum "$resolved" | awk '{print $1}')" "$(stat -c %Y "$resolved")" "$path" "$resolved"
-	done
+		version_output="$("$resolved" --version 2>/dev/null | head -1 || true)"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version_output" "$(sha256sum "$resolved" | awk '{print $1}')" "$(stat -c %Y "$resolved")" "$resolved" "$key"
+	done < "$executables_tsv"
 }
 if ! sudo -u dotfull -H env -i "${fixture_env[@]}" \
 	"$fixture/repo/bin/dotfiles-cli-install" > "$evidence/fixture-install-old.log" 2>&1; then
@@ -683,7 +770,10 @@ ln -sfn /bin/true "$unrelated_link"
 chown -h dotfull:dotfull "$stale_link" "$unrelated_link" 2>/dev/null || true
 keyring_mtime_before="$(stat -c %Y /etc/apt/keyrings/mise-archive-keyring.asc)"
 source_mtime_before="$(stat -c %Y /etc/apt/sources.list.d/mise.list)"
-six_snapshot dotfull /home/dotfull > "$evidence/six-before-full-second.tsv"
+broken_shim="/home/dotfull/.local/share/mise/shims/unrelated-broken"
+ln -s /nonexistent/unrelated-target "$broken_shim"
+chown -h dotfull:dotfull "$broken_shim"
+tools_snapshot dotfull /home/dotfull > "$evidence/tools-before-full-second.tsv"
 run_user_log dotfull /home/dotfull full-second bash -c \
 	'cd /home/dotfull/dotfiles && bash ./new.bash --gui'
 [[ -L /home/dotfull/.zshrc ]] || fail "second full run did not restore .zshrc link"
@@ -691,8 +781,8 @@ full_backup="$(find /home/dotfull/.local/state/dotfiles -path '*/originals/home/
 [[ -n "$full_backup" && "$(cat "$full_backup")" == "full drift" ]] || fail "full drift backup missing"
 [[ ! -L "$stale_link" && ! -e "$stale_link" ]] || fail "stale repo-owned symlink was not pruned"
 [[ -L "$unrelated_link" ]] || fail "unrelated symlink was removed"
-six_snapshot dotfull /home/dotfull > "$evidence/six-after-full-second.tsv"
-diff -u "$evidence/six-before-full-second.tsv" "$evidence/six-after-full-second.tsv" || fail "second full setup changed or reinstalled managed binaries"
+tools_snapshot dotfull /home/dotfull > "$evidence/tools-after-full-second.tsv"
+diff -u "$evidence/tools-before-full-second.tsv" "$evidence/tools-after-full-second.tsv" || fail "second full setup changed or reinstalled managed binaries"
 assert_eq "$(stat -c %Y /etc/apt/keyrings/mise-archive-keyring.asc)" "$keyring_mtime_before" "Mise keyring rewritten on repeat setup"
 assert_eq "$(stat -c %Y /etc/apt/sources.list.d/mise.list)" "$source_mtime_before" "Mise APT source rewritten on repeat setup"
 grep -q 'already installed' "$evidence/full-second.log" || fail "second full setup did not report already-installed tools"

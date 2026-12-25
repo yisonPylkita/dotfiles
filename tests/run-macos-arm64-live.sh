@@ -12,11 +12,8 @@ repo_dir="$(cd -P "$script_dir/.." && pwd)"
 [[ "$(uname -m)" == "arm64" ]] || live_fail "this harness requires Apple Silicon arm64"
 
 mise_bin="${MISE_BIN:-$(command -v mise || true)}"
-if [[ -z "$mise_bin" && -x /opt/homebrew/bin/mise ]]; then
-	mise_bin=/opt/homebrew/bin/mise
-fi
 if [[ -z "$mise_bin" || ! -x "$mise_bin" ]]; then
-	live_fail "mise was not found; set MISE_BIN=/path/to/mise or install Mise 2026.12.0 or newer"
+	live_fail "mise was not found; set MISE_BIN=/path/to/mise or put mise on PATH"
 fi
 mise_dir="$(cd -P "$(dirname "$mise_bin")" && pwd -P)"
 mise_bin="$mise_dir/${mise_bin##*/}"
@@ -81,6 +78,16 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$repo_dir" \
 	--exclude='._*' \
 	-cf - . | tar -xf - -C "$checkout"
 
+config_file="$checkout/.config/mise/conf.d/00-dotfiles.toml"
+configured_tools_file="$tmp_root/configured-tools.txt"
+"$python_bin" - "$config_file" > "$configured_tools_file" <<'PY'
+import sys, tomllib
+tools = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["tools"]
+if not tools:
+    raise SystemExit("no tools configured")
+print("\n".join(sorted(tools)))
+PY
+
 scratch="$tmp_root/scratch"
 mkdir -p "$scratch"
 
@@ -139,25 +146,12 @@ resolve_path() {
 }
 
 mise_version_output="$(run_full "$mise_bin" --version 2>/dev/null || true)"
-mise_version="${mise_version_output%% *}"
 {
 	printf 'Host: %s %s\n' "$(uname -s)" "$(uname -m)"
 	printf 'Mise: %s at %s\n' "$mise_version_output" "$mise_bin"
 	printf 'Python: %s\n' "$("$python_bin" --version 2>&1)"
 	printf 'zsh: %s\n' "$("$zsh_bin" --version)"
 } > "$evidence_dir/host.txt"
-if [[ ! "$mise_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	live_fail "could not determine Mise version: $mise_version_output"
-fi
-mise_upgrade_help="$(run_full "$mise_bin" upgrade --help 2>/dev/null || true)"
-case "$mise_upgrade_help" in
-	*--global*) ;;
-	*) live_fail "Mise does not support global upgrades" ;;
-esac
-case "$mise_upgrade_help" in
-	*--dry-run*) ;;
-	*) live_fail "Mise does not support dry-run global upgrades" ;;
-esac
 
 live_section "Minimal profile setup and shell wrappers"
 min_home="$tmp_root/home-min"
@@ -273,72 +267,98 @@ if grep -q 'Backups stored under' "$evidence_dir/full-setup-config-second.log"; 
 	live_fail "second setup unexpectedly reported new backups"
 fi
 
-live_section "Real Mise provisioning of six native macOS ARM64 tools"
+live_section "Real Mise provisioning of configured native macOS ARM64 tools"
 install_start="$(now_ms)"
 run_full_log install-first bash "$checkout/bin/dotfiles-cli-install"
 install_end="$(now_ms)"
 printf 'first_install_ms=%s\n' "$((install_end - install_start))" > "$evidence_dir/install-timings.log"
 ls_file="$tmp_root/mise-ls.tsv"
+executables_file="$tmp_root/tool-executables.tsv"
 write_ls_tsv() {
 	run_full "$mise_bin" -C "$scratch" ls --global --json > "$tmp_root/mise-ls.json"
-	"$python_bin" - "$tmp_root/mise-ls.json" > "$ls_file" <<'PY'
-import json
-import sys
-mapping = {
-    "aqua:starship/starship": "starship",
-    "aqua:BurntSushi/ripgrep": "rg",
-    "aqua:lsd-rs/lsd": "lsd",
-    "aqua:sharkdp/bat": "bat",
-    "aqua:gitui-org/gitui": "gitui",
-    "aqua:zellij-org/zellij": "zellij",
-}
+	"$python_bin" - "$tmp_root/mise-ls.json" "$configured_tools_file" > "$ls_file" <<'PY'
+import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-for key in sorted(mapping):
+configured = {line.strip() for line in open(sys.argv[2], encoding="utf-8") if line.strip()}
+active = {
+    key
+    for key, entries in data.items()
+    if any(entry.get("installed") and entry.get("active", True) for entry in entries)
+}
+if active != configured:
+    sys.stderr.write(f"active installed tools {sorted(active)} != configured tools {sorted(configured)}\n")
+    sys.exit(1)
+for key in sorted(configured):
     for entry in data.get(key, []):
         if entry.get("installed") and entry.get("active", True):
-            print(key, entry.get("version", ""), entry.get("install_path", ""), mapping[key], sep="\t")
+            print(key, entry.get("version", ""), entry.get("install_path", ""), sep="\t")
 PY
 }
+write_executables_tsv() {
+	: > "$executables_file"
+	while IFS=$'\t' read -r key version _; do
+		run_full "$mise_bin" -C "$scratch" bin-paths --json "$key@$version" > "$tmp_root/bin-paths.json"
+		"$python_bin" - "$key" "$version" "$tmp_root/bin-paths.json" >> "$executables_file" <<'PY'
+import json, sys
+key, version, serialized = sys.argv[1:4]
+entries = json.load(open(serialized, encoding="utf-8"))
+if not entries:
+    sys.stderr.write(f"no executables for {key}@{version}\n")
+    sys.exit(1)
+for entry in entries:
+    print(key, version, entry["name"], entry["path"], str(entry.get("symlink", False)).lower(), sep="\t")
+PY
+	done < "$ls_file"
+}
 write_ls_tsv
-[[ "$(wc -l < "$ls_file" | tr -d ' ')" == "6" ]] || live_fail "expected six active installed Mise tools"
+write_executables_tsv
+[[ -s "$executables_file" ]] || live_fail "no configured Mise tool executables found"
 : > "$evidence_dir/full-tools-paths.log"
 : > "$evidence_dir/full-tools-versions.log"
-while IFS=$'\t' read -r key version _ command; do
-	which_path="$(run_full "$mise_bin" -C "$scratch" which --tool "$key@$version" "$command")"
-	resolved="$(resolve_path "$which_path")"
+: > "$evidence_dir/full-tool-commands.log"
+while IFS=$'\t' read -r key version command path _; do
+	resolved="$(resolve_path "$path")"
 	case "$resolved" in
 		"$live_mise_data"/installs/*) ;;
-		*) live_fail "$command did not resolve inside isolated Mise installs: $resolved" ;;
+		*) live_fail "$command from $key did not resolve inside isolated Mise installs: $resolved" ;;
 	esac
+	[[ -x "$resolved" ]] || live_fail "$command is not executable: $resolved"
 	file_output="$(file "$resolved")"
 	case "$file_output" in
 		*arm64*) ;;
 		*) live_fail "$command is not native macOS ARM64: $file_output" ;;
 	esac
-	printf '%s\t%s\t%s\t%s\n' "$command" "$which_path" "$resolved" "$file_output" >> "$evidence_dir/full-tools-paths.log"
-	"$resolved" --version 2>&1 | head -1 >> "$evidence_dir/full-tools-versions.log"
+	printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$version" "$command" "$path" "$resolved" >> "$evidence_dir/full-tools-paths.log"
+	printf '%s\t%s\n' "$key" "$command" >> "$evidence_dir/full-tool-commands.log"
+	"$resolved" --version 2>&1 | head -1 >> "$evidence_dir/full-tools-versions.log" || true
 	shim="$live_mise_data/shims/$command"
-	[[ -L "$shim" ]] || live_fail "Mise shim missing for $command"
+	[[ -L "$shim" ]] || live_fail "Mise shim missing for $command after normal install"
 	live_assert_eq "$(resolve_path "$shim")" "$(resolve_path "$mise_bin")" "shim target for $command"
-done < "$ls_file"
+done < "$executables_file"
+awk -F '\t' '$1 == "aqua:BurntSushi/ripgrep" && $3 == "rg" { found = 1 } END { exit !found }' "$executables_file" || \
+	live_fail "ripgrep did not resolve to an executable named rg"
 grep -q '^ripgrep [0-9]' "$evidence_dir/full-tools-versions.log" || live_fail "rg command is not ripgrep"
+configured_commands="$(run_full "$mise_bin" -C "$scratch" bin-paths --bin-names | sort -u | tr '\n' ' ')"
+[[ -n "$configured_commands" ]] || live_fail "no configured commands found"
+full_env+=("LIVE_COMMANDS=$configured_commands")
 run_full "$mise_bin" -C "$scratch" config ls > "$evidence_dir/mise-config-ls.log"
 grep -q '00-dotfiles.toml' "$evidence_dir/mise-config-ls.log" || live_fail "Mise did not load dotfiles fragment"
 live_assert_eq "$(run_full "$mise_bin" -C "$scratch" settings get jobs | tr -d '"')" "8" "jobs setting"
 live_assert_eq "$(run_full "$mise_bin" -C "$scratch" settings get fetch_remote_versions_cache | tr -d '"')" "1h" "cache setting"
 live_assert_eq "$(run_full "$mise_bin" -C "$scratch" settings get minimum_release_age | tr -d '"')" "24h" "release age setting"
 
-six_snapshot() {
+tools_snapshot() {
 	local out="$1"
 	write_ls_tsv
-	while IFS=$'\t' read -r key version _ command; do
-		local which_path resolved hash mtime
-		which_path="$(run_full "$mise_bin" -C "$scratch" which --tool "$key@$version" "$command")"
-		resolved="$(resolve_path "$which_path")"
+	write_executables_tsv
+	: > "$out"
+	while IFS=$'\t' read -r key version command path _; do
+		local resolved hash mtime
+		resolved="$(resolve_path "$path")"
 		hash="$(shasum -a 256 "$resolved" | awk '{print $1}')"
 		mtime="$(stat -f '%m' "$resolved")"
-		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$which_path" "$resolved"
-	done < "$ls_file" > "$out"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$resolved" "$key" >> "$out"
+	done < "$executables_file"
 }
 
 mise_cache_snapshot() {
@@ -350,44 +370,31 @@ mise_cache_snapshot() {
 	done
 }
 
-six_snapshot "$evidence_dir/six-before-repeat.tsv"
+tools_snapshot "$evidence_dir/tools-before-repeat.tsv"
 mise_cache_snapshot > "$evidence_dir/mise-cache-before-repeat.tsv"
+broken_shim="$live_mise_data/shims/unrelated-broken"
+ln -s /nonexistent/unrelated-target "$broken_shim"
 repeat_start="$(now_ms)"
 run_full_log install-second bash "$checkout/bin/dotfiles-cli-install"
 repeat_end="$(now_ms)"
 printf 'second_install_ms=%s\n' "$((repeat_end - repeat_start))" >> "$evidence_dir/install-timings.log"
-six_snapshot "$evidence_dir/six-after-repeat.tsv"
-diff -u "$evidence_dir/six-before-repeat.tsv" "$evidence_dir/six-after-repeat.tsv" || live_fail "repeat install changed managed binaries"
+tools_snapshot "$evidence_dir/tools-after-repeat.tsv"
+diff -u "$evidence_dir/tools-before-repeat.tsv" "$evidence_dir/tools-after-repeat.tsv" || live_fail "repeat install changed managed binaries"
 mise_cache_snapshot > "$evidence_dir/mise-cache-after-repeat.tsv"
 diff -u "$evidence_dir/mise-cache-before-repeat.tsv" "$evidence_dir/mise-cache-after-repeat.tsv" || live_fail "repeat install changed Mise download cache"
 if grep -Eq 'installed [1-9][0-9]* tools?|downloading' "$evidence_dir/install-second.log"; then
 	live_fail "repeat install unexpectedly downloaded or installed tools"
 fi
 
-live_section "Missing shim is rebuilt by normal reshim without replacing tools"
-rm -f "$live_mise_data/shims/zellij"
-run_full_log shim-rebuild bash "$checkout/bin/dotfiles-cli-install"
-[[ -L "$live_mise_data/shims/zellij" ]] || live_fail "missing shim was not rebuilt by reshim"
-live_assert_eq "$(resolve_path "$live_mise_data/shims/zellij")" "$(resolve_path "$mise_bin")" "rebuilt shim target"
-if grep -Eq 'installed [1-9][0-9]* tools?|downloading' "$evidence_dir/shim-rebuild.log"; then
-	live_fail "shim rebuild unexpectedly downloaded or installed tools"
-fi
-six_snapshot "$evidence_dir/six-after-shim-rebuild.tsv"
-diff -u "$evidence_dir/six-before-repeat.tsv" "$evidence_dir/six-after-shim-rebuild.tsv" || live_fail "shim rebuild changed managed binaries"
-
 live_section "Interactive shell, Starship initialization, PATH order and rustup proxies"
 full_login_cmd='
-for c in starship rg lsd bat gitui zellij; do
+for c in ${=LIVE_COMMANDS}; do
   p=$(command -v "$c")
   printf "%s\t%s\n" "$c" "$p"
   case "$p" in "$LIVE_MISE_DATA"/shims/*) ;; *) exit 9 ;; esac
 done
 starship --version
 rg --version | head -1
-lsd --version
-bat --version | head -1
-gitui --version
-zellij --version
 i=0
 mise_i=0
 cargo_i=0
@@ -407,7 +414,7 @@ print -r -- "path_ranks:$mise_i:$cargo_i:"
 '
 run_full_zsh_log "$full_home" full-login-shell "$zsh_bin" -l -c "$full_login_cmd"
 full_interactive_cmd='
-for c in starship rg lsd bat gitui zellij; do
+for c in ${=LIVE_COMMANDS}; do
   p=$(command -v "$c")
   printf "%s\t%s\n" "$c" "$p"
   case "$p" in "$LIVE_MISE_DATA"/installs/*) ;; *) exit 9 ;; esac
@@ -449,7 +456,6 @@ if [[ -n "$rustc_path" ]]; then
 fi
 print -r -- "rustup_which_cargo=$(rustup which cargo 2>/dev/null || true)"
 print -r -- "rustup_which_rustc=$(rustup which rustc 2>/dev/null || true)"
-zellij --version
 '
 run_full_zsh_log "$full_home" full-interactive-shell "$zsh_bin" -l -i -c "$full_interactive_cmd"
 live_assert_exact_line "$evidence_dir/full-interactive-shell.log" "la='lsd -la'" "full la alias"
@@ -532,7 +538,7 @@ fi
 live_section "Two consecutive real update_tools runs with project pin active"
 installs_snapshot > "$evidence_dir/installs-before-update-tools.tsv"
 mise_cache_snapshot > "$evidence_dir/mise-cache-before-update-tools.tsv"
-six_snapshot "$evidence_dir/six-before-update-tools.tsv"
+tools_snapshot "$evidence_dir/tools-before-update-tools.tsv"
 installed_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")"
 : > "$evidence_dir/update-tools-timings.log"
 run_update_tools_live() {
@@ -551,13 +557,13 @@ run_update_tools_live() {
 	fi
 }
 run_update_tools_live update-tools-run1
-six_snapshot "$evidence_dir/six-after-update-tools-run1.tsv"
-diff -u "$evidence_dir/six-before-update-tools.tsv" "$evidence_dir/six-after-update-tools-run1.tsv" || live_fail "update_tools run 1 changed managed binaries"
+tools_snapshot "$evidence_dir/tools-after-update-tools-run1.tsv"
+diff -u "$evidence_dir/tools-before-update-tools.tsv" "$evidence_dir/tools-after-update-tools-run1.tsv" || live_fail "update_tools run 1 changed managed binaries"
 mise_cache_snapshot > "$evidence_dir/mise-cache-after-update-tools-run1.tsv"
 diff -u "$evidence_dir/mise-cache-before-update-tools.tsv" "$evidence_dir/mise-cache-after-update-tools-run1.tsv" || live_fail "update_tools run 1 changed Mise download cache"
 run_update_tools_live update-tools-run2
-six_snapshot "$evidence_dir/six-after-update-tools-run2.tsv"
-diff -u "$evidence_dir/six-after-update-tools-run1.tsv" "$evidence_dir/six-after-update-tools-run2.tsv" || live_fail "update_tools run 2 changed managed binaries"
+tools_snapshot "$evidence_dir/tools-after-update-tools-run2.tsv"
+diff -u "$evidence_dir/tools-after-update-tools-run1.tsv" "$evidence_dir/tools-after-update-tools-run2.tsv" || live_fail "update_tools run 2 changed managed binaries"
 mise_cache_snapshot > "$evidence_dir/mise-cache-after-update-tools-run2.tsv"
 diff -u "$evidence_dir/mise-cache-after-update-tools-run1.tsv" "$evidence_dir/mise-cache-after-update-tools-run2.tsv" || live_fail "update_tools run 2 changed Mise download cache"
 installs_snapshot > "$evidence_dir/installs-after-update-tools.tsv"
@@ -570,12 +576,20 @@ cp "$checkout/bin/dotfiles-cli-install" "$checkout/bin/dotfiles-cli-update" "$ch
 chmod 755 "$fixture/repo/bin/dotfiles-cli-install" "$fixture/repo/bin/dotfiles-cli-update"
 "$python_bin" - "$checkout/.config/mise/conf.d/00-dotfiles.toml" "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" <<'PY'
 from pathlib import Path
-import sys
-src = Path(sys.argv[1]).read_text()
-pinned = src.replace('"aqua:sharkdp/bat"        = "latest"', '"aqua:sharkdp/bat"        = "0.25.0"')
-if pinned == src:
-    raise SystemExit("fixture pin replacement failed")
-Path(sys.argv[2]).write_text(pinned)
+import json, sys, tomllib
+source, destination = Path(sys.argv[1]), Path(sys.argv[2])
+data = tomllib.loads(source.read_text())
+data["tools"]["aqua:sharkdp/bat"] = "0.25.0"
+lines = ["[tools]"]
+for key, value in data["tools"].items():
+    lines.append(f"{json.dumps(key)} = {json.dumps(value)}")
+lines.append("")
+lines.append("[settings]")
+for key, value in data["settings"].items():
+    if not isinstance(value, (str, bool, int, float)):
+        raise SystemExit(f"unsupported fixture setting: {key}")
+    lines.append(f"{key} = {json.dumps(value)}")
+destination.write_text("\n".join(lines) + "\n")
 PY
 ln -s "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" "$fixture/config/mise/conf.d/00-dotfiles.toml"
 fixture_env=(
@@ -593,37 +607,58 @@ fixture_env=(
 	"DOTFILES_MISE_BIN=$mise_bin"
 )
 fixture_ls_tsv="$fixture/tools.tsv"
+fixture_executables_tsv="$fixture/tool-executables.tsv"
+fixture_configured_file="$fixture/configured-tools.txt"
+"$python_bin" - "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" > "$fixture_configured_file" <<'PY'
+import sys, tomllib
+tools = tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["tools"]
+print("\n".join(sorted(tools)))
+PY
 refresh_fixture_ls() {
 	env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture/scratch" ls --global --json > "$fixture/ls.json"
-	"$python_bin" - "$fixture/ls.json" > "$fixture_ls_tsv" <<'PY'
-import json
-import sys
-mapping = {
-    "aqua:starship/starship": "starship",
-    "aqua:BurntSushi/ripgrep": "rg",
-    "aqua:lsd-rs/lsd": "lsd",
-    "aqua:sharkdp/bat": "bat",
-    "aqua:gitui-org/gitui": "gitui",
-    "aqua:zellij-org/zellij": "zellij",
-}
+	"$python_bin" - "$fixture/ls.json" "$fixture_configured_file" > "$fixture_ls_tsv" <<'PY'
+import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-for key in sorted(mapping):
+configured = {line.strip() for line in open(sys.argv[2], encoding="utf-8") if line.strip()}
+active = {
+    key
+    for key, entries in data.items()
+    if any(entry.get("installed") and entry.get("active", True) for entry in entries)
+}
+if active != configured:
+    sys.stderr.write(f"fixture active tools {sorted(active)} != configured tools {sorted(configured)}\n")
+    sys.exit(1)
+for key in sorted(configured):
     for entry in data.get(key, []):
         if entry.get("installed") and entry.get("active", True):
-            print(key, entry.get("version", ""), entry.get("install_path", ""), mapping[key], sep="\t")
+            print(key, entry.get("version", ""), entry.get("install_path", ""), sep="\t")
 PY
+	: > "$fixture_executables_tsv"
+	while IFS=$'\t' read -r key version _; do
+		env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture/scratch" bin-paths --json "$key@$version" > "$fixture/bin-paths.json"
+		"$python_bin" - "$key" "$version" "$fixture/bin-paths.json" >> "$fixture_executables_tsv" <<'PY'
+import json, sys
+key, version, serialized = sys.argv[1:4]
+entries = json.load(open(serialized, encoding="utf-8"))
+if not entries:
+    sys.stderr.write(f"no fixture executables for {key}@{version}\n")
+    sys.exit(1)
+for entry in entries:
+    print(key, version, entry["name"], entry["path"], str(entry.get("symlink", False)).lower(), sep="\t")
+PY
+	done < "$fixture_ls_tsv"
 }
 fixture_snapshot() {
 	local out="$1"
 	refresh_fixture_ls
-	while IFS=$'\t' read -r key version _ command; do
-		local which_path resolved hash mtime
-		which_path="$(env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture/scratch" which --tool "$key@$version" "$command")"
-		resolved="$(resolve_path "$which_path")"
+	: > "$out"
+	while IFS=$'\t' read -r key version command path _; do
+		local resolved hash mtime
+		resolved="$(resolve_path "$path")"
 		hash="$(shasum -a 256 "$resolved" | awk '{print $1}')"
 		mtime="$(stat -f '%m' "$resolved")"
-		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$which_path" "$resolved"
-	done < "$fixture_ls_tsv" > "$out"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$resolved" "$key" >> "$out"
+	done < "$fixture_executables_tsv"
 }
 fixture_start="$(now_ms)"
 if ! env -i "${fixture_env[@]}" bash "$fixture/repo/bin/dotfiles-cli-install" > "$evidence_dir/fixture-install-old.log" 2>&1; then
@@ -638,7 +673,7 @@ printf '[tools]\n"aqua:sharkdp/bat" = "0.25.0"\n' > "$fixture_project/mise.toml"
 env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture_project" trust >/dev/null 2>&1 || true
 env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture_project" install > "$evidence_dir/fixture-project-install.log" 2>&1
 fixture_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$fixture_project/mise.toml")"
-global_bat_line="$(grep '^bat	' "$evidence_dir/six-before-update-tools.tsv" || true)"
+global_bat_line="$(grep '^bat	' "$evidence_dir/tools-before-update-tools.tsv" || true)"
 [[ -n "$global_bat_line" ]] || live_fail "missing main bat snapshot"
 global_bat_version="$(printf '%s\n' "$global_bat_line" | cut -f2)"
 global_bat_hash="$(printf '%s\n' "$global_bat_line" | cut -f3)"
@@ -696,7 +731,7 @@ printf 'Install and update timings:\n'
 cat "$evidence_dir/install-timings.log"
 cat "$evidence_dir/update-tools-timings.log"
 cat "$evidence_dir/fixture-timings.log"
-printf 'Exclusion: the native macOS harness runs real setup-config twice, Mise downloads and native ARM64 tools, shell startup, two real update_tools runs, an isolated one-tool upgrade with a project pinned to the previous version, normal shim rebuild and retired rollback rejection in isolated HOME/XDG directories; it does not run Homebrew/apt bootstrap, login-shell changes, font installs or system package upgrades.\n' > "$evidence_dir/exclusions.log"
+printf 'Exclusion: the native macOS harness runs real setup-config twice, Mise downloads and configured native ARM64 tools with executable resolution and normal shim creation, shell startup, two real update_tools runs, an isolated one-tool upgrade with a project pinned to the previous version, and retired rollback rejection in isolated HOME/XDG directories; it does not run Homebrew/apt bootstrap, login-shell changes, font installs or system package upgrades.\n' > "$evidence_dir/exclusions.log"
 printf 'Exclusions:\n'
 cat "$evidence_dir/exclusions.log"
 printf 'Evidence directory: %s\n' "$evidence_dir"

@@ -12,7 +12,7 @@
 #   macOS: Homebrew
 #   Ubuntu: apt
 # Node uses the system LTS unless it is too old for the current tools; in
-# that case fnm installs a newer LTS. Rust is managed by rustup, and the six
+# that case fnm installs a newer LTS. Rust is managed by rustup, and the
 # interactive CLI tools are prebuilt Mise-managed binaries.
 #
 # Usage:
@@ -189,13 +189,10 @@ ensure_apt_packages() {
 	fi
 }
 
-MISE_MIN_VERSION="2026.12.0"
-MISE_SYSTEM_BIN="${DOTFILES_MISE_SYSTEM_BIN:-/usr/bin/mise}"
 MISE_APT_KEYRING_PATH="${DOTFILES_MISE_APT_KEYRING:-/etc/apt/keyrings/mise-archive-keyring.asc}"
 MISE_APT_SOURCE_PATH="${DOTFILES_MISE_APT_SOURCE:-/etc/apt/sources.list.d/mise.list}"
 MISE_APT_SIGNER_SHA256="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
 MISE_BIN=''
-MISE_FOUND_VERSION=''
 
 file_sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -205,86 +202,13 @@ file_sha256() {
 	fi
 }
 
-version_ge() {
-	local have="$1"
-	local want="$2"
-	local h1 h2 h3 w1 w2 w3
-	IFS=. read -r h1 h2 h3 <<< "$have"
-	IFS=. read -r w1 w2 w3 <<< "$want"
-	h1=$((10#${h1:-0}))
-	h2=$((10#${h2:-0}))
-	h3=$((10#${h3:-0}))
-	w1=$((10#${w1:-0}))
-	w2=$((10#${w2:-0}))
-	w3=$((10#${w3:-0}))
-	if ((h1 != w1)); then
-		((h1 > w1))
-		return
-	fi
-	if ((h2 != w2)); then
-		((h2 > w2))
-		return
-	fi
-	((h3 >= w3))
-}
-
-mise_is_compatible() {
-	local candidate="$1"
-	local output version help_output
-	[[ -x "$candidate" ]] || return 1
-	output="$("$candidate" --version 2>/dev/null || true)"
-	version="${output%% *}"
-	version="${version#v}"
-	[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-	version_ge "$version" "$MISE_MIN_VERSION" || return 1
-	help_output="$("$candidate" upgrade --help 2>/dev/null || true)"
-	case "$help_output" in
-		*--global*) ;;
-		*) return 1 ;;
-	esac
-	case "$help_output" in
-		*--dry-run*) ;;
-		*) return 1 ;;
-	esac
-	MISE_FOUND_VERSION="$version"
-	return 0
-}
-
 find_existing_mise() {
 	local candidate
-	local old_ifs
-	MISE_FOUND_VERSION=''
-	if [[ "${DOTFILES_MISE_SEARCH_PATHS+set}" == set ]]; then
-		old_ifs="$IFS"
-		IFS=:
-		for candidate in $DOTFILES_MISE_SEARCH_PATHS; do
-			IFS="$old_ifs"
-			if [[ -n "$candidate" && -x "$candidate" ]] && mise_is_compatible "$candidate"; then
-				MISE_BIN="$candidate"
-				return 0
-			fi
-			IFS=:
-		done
-		IFS="$old_ifs"
-		return 1
-	fi
 	candidate="$(command -v mise 2>/dev/null || true)"
-	if [[ -n "$candidate" ]] && mise_is_compatible "$candidate"; then
+	if [[ -n "$candidate" && -x "$candidate" ]]; then
 		MISE_BIN="$candidate"
 		return 0
 	fi
-	for candidate in \
-		/opt/homebrew/bin/mise \
-		/usr/local/bin/mise \
-		/home/linuxbrew/.linuxbrew/bin/mise \
-		"$MISE_SYSTEM_BIN" \
-		"$HOME/.local/bin/mise" \
-		"$HOME/.cargo/bin/mise"; do
-		if [[ -n "$candidate" && -x "$candidate" ]] && mise_is_compatible "$candidate"; then
-			MISE_BIN="$candidate"
-			return 0
-		fi
-	done
 	return 1
 }
 
@@ -358,28 +282,24 @@ ensure_mise_apt_repo() {
 
 ensure_mise_linux() {
 	if find_existing_mise; then
-		printf 'Using Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+		printf 'Using Mise at %s\n' "$MISE_BIN"
 		return 0
 	fi
 	ensure_mise_apt_repo || return 1
-	if ! apt_package_installed mise || [[ ! -x "$MISE_SYSTEM_BIN" ]] || ! mise_is_compatible "$MISE_SYSTEM_BIN"; then
+	if ! apt_package_installed mise; then
 		refresh_apt_indexes_if_needed
 		sudo apt-get install -y mise
 	fi
-	if [[ -x "$MISE_SYSTEM_BIN" ]] && mise_is_compatible "$MISE_SYSTEM_BIN"; then
-		MISE_BIN="$MISE_SYSTEM_BIN"
-	elif find_existing_mise; then
-		:
-	else
-		printf 'Error: installed Mise is not compatible (requires >= %s).\n' "$MISE_MIN_VERSION" >&2
+	if ! find_existing_mise; then
+		printf 'Error: Mise is installed but mise was not found on PATH. Ensure /usr/bin is on PATH or set DOTFILES_MISE_BIN.\n' >&2
 		return 1
 	fi
-	printf 'Installed Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+	printf 'Installed Mise at %s\n' "$MISE_BIN"
 }
 
 ensure_mise_macos() {
 	if find_existing_mise; then
-		printf 'Using Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+		printf 'Using Mise at %s\n' "$MISE_BIN"
 		return 0
 	fi
 	if brew_formula_installed mise; then
@@ -387,39 +307,27 @@ ensure_mise_macos() {
 	else
 		"$BREW_BIN" install --force-bottle mise
 	fi
-	local prefix candidate
-	prefix="$("$BREW_BIN" --prefix mise 2>/dev/null || true)"
-	candidate=''
-	if [[ -n "$prefix" && -x "$prefix/bin/mise" ]]; then
-		candidate="$prefix/bin/mise"
-	fi
-	if [[ -z "$candidate" ]]; then
-		if find_existing_mise; then
-			candidate="$MISE_BIN"
-		fi
-	fi
-	if [[ -z "$candidate" ]] || ! mise_is_compatible "$candidate"; then
-		printf 'Error: Homebrew did not provide a compatible Mise (>= %s) at %s.\n' "$MISE_MIN_VERSION" "${candidate:-unknown}" >&2
+	if ! find_existing_mise; then
+		printf 'Error: Homebrew installed Mise but mise was not found on PATH. Ensure the Homebrew bin directory is on PATH or set DOTFILES_MISE_BIN.\n' >&2
 		return 1
 	fi
-	MISE_BIN="$candidate"
-	printf 'Installed Mise %s at %s\n' "$MISE_FOUND_VERSION" "$MISE_BIN"
+	printf 'Installed Mise at %s\n' "$MISE_BIN"
 }
 
 ensure_mise() {
-	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+	if [[ -n "${DOTFILES_MISE_BIN:-}" ]]; then
+		if [[ ! -x "$DOTFILES_MISE_BIN" ]]; then
+			printf 'Error: DOTFILES_MISE_BIN is not executable: %s\n' "$DOTFILES_MISE_BIN" >&2
+			return 1
+		fi
+		MISE_BIN="$DOTFILES_MISE_BIN"
+		printf 'Using Mise at %s\n' "$MISE_BIN"
+	elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 		ensure_mise_macos
 	else
 		ensure_mise_linux
 	fi
-	local resolved
-	resolved="$(command -v mise 2>/dev/null || true)"
-	if [[ -n "$resolved" && "$resolved" != "$MISE_BIN" ]] && ! mise_is_compatible "$resolved"; then
-		printf 'Error: incompatible mise at %s shadows supported Mise at %s; update or remove the older copy.\n' "$resolved" "$MISE_BIN" >&2
-		return 1
-	fi
 	export DOTFILES_MISE_BIN="$MISE_BIN"
-	return 0
 }
 
 if [[ $SYSTEM_TYPE == U* ]]; then

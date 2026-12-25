@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 
-DOTFILES_MISE_MIN_VERSION="2026.12.0"
-
 dotfiles_normalize_abs() {
 	local value="${1:-}"
 	local fallback="$2"
@@ -14,29 +12,6 @@ dotfiles_normalize_abs() {
 	else
 		printf '%s\n' "$fallback"
 	fi
-}
-
-dotfiles_version_ge() {
-	local have="$1"
-	local want="$2"
-	local h1 h2 h3 w1 w2 w3
-	IFS=. read -r h1 h2 h3 <<< "$have"
-	IFS=. read -r w1 w2 w3 <<< "$want"
-	h1=$((10#${h1:-0}))
-	h2=$((10#${h2:-0}))
-	h3=$((10#${h3:-0}))
-	w1=$((10#${w1:-0}))
-	w2=$((10#${w2:-0}))
-	w3=$((10#${w3:-0}))
-	if ((h1 != w1)); then
-		((h1 > w1))
-		return
-	fi
-	if ((h2 != w2)); then
-		((h2 > w2))
-		return
-	fi
-	((h3 >= w3))
 }
 
 dotfiles_resolve_path() {
@@ -101,7 +76,7 @@ dotfiles_validate_owned_link() {
 dotfiles_init_env() {
 	local repo_dir="$1"
 	local xdg_config_home xdg_data_home xdg_cache_home xdg_state_home
-	local config_dir data_dir
+	local config_dir
 	: "${HOME:?HOME must be set}"
 	DOTFILES_TRACKED_CONFIG="$repo_dir/.config/mise/conf.d/00-dotfiles.toml"
 
@@ -121,56 +96,10 @@ dotfiles_init_env() {
 		config_dir="$xdg_config_home/mise"
 	fi
 	if [[ -n "${MISE_DATA_DIR:-}" ]]; then
-		data_dir="$(dotfiles_normalize_abs "$MISE_DATA_DIR" "$xdg_data_home/mise")"
-		export MISE_DATA_DIR="$data_dir"
-	else
-		data_dir="$xdg_data_home/mise"
+		MISE_DATA_DIR="$(dotfiles_normalize_abs "$MISE_DATA_DIR" "$xdg_data_home/mise")"
+		export MISE_DATA_DIR
 	fi
 	DOTFILES_MISE_CONFIG_FILE="$config_dir/conf.d/00-dotfiles.toml"
-	DOTFILES_MISE_DATA_DIR="$data_dir"
-}
-
-dotfiles_find_mise_candidate() {
-	local candidate="${DOTFILES_MISE_BIN:-}"
-	if [[ -n "$candidate" ]]; then
-		if [[ -x "$candidate" ]]; then
-			printf '%s\n' "$candidate"
-			return 0
-		fi
-		return 1
-	fi
-	candidate="$(command -v mise 2>/dev/null || true)"
-	if [[ -n "$candidate" && -x "$candidate" ]]; then
-		printf '%s\n' "$candidate"
-		return 0
-	fi
-	for candidate in \
-		/opt/homebrew/bin/mise \
-		/usr/local/bin/mise \
-		/home/linuxbrew/.linuxbrew/bin/mise \
-		/usr/bin/mise \
-		"$HOME/.local/bin/mise" \
-		"$HOME/.cargo/bin/mise"; do
-		if [[ -x "$candidate" ]]; then
-			printf '%s\n' "$candidate"
-			return 0
-		fi
-	done
-	return 1
-}
-
-dotfiles_validate_mise() {
-	local candidate="$1"
-	local output version help_output
-	[[ -x "$candidate" ]] || return 1
-	output="$("$candidate" --version 2>/dev/null || true)"
-	version="${output%% *}"
-	version="${version#v}"
-	DOTFILES_MISE_VERSION="${version:-unknown}"
-	[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-	dotfiles_version_ge "$version" "$DOTFILES_MISE_MIN_VERSION" || return 1
-	help_output="$("$candidate" upgrade --help 2>/dev/null || true)"
-	[[ "$help_output" == *--global* && "$help_output" == *--dry-run* ]]
 }
 
 dotfiles_prepare_cli_environment() {
@@ -193,15 +122,18 @@ dotfiles_prepare_cli_environment() {
 			"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
 		return 1
 	fi
-	mise="$(dotfiles_find_mise_candidate || true)"
-	if [[ -z "$mise" ]]; then
-		printf 'Error: mise is not installed. Run setup --gui on a full profile or install Mise first.\n' >&2
-		return 1
-	fi
-	if ! dotfiles_validate_mise "$mise"; then
-		printf 'Error: incompatible mise at %s (version %s); require >= %s.\n' \
-			"$mise" "${DOTFILES_MISE_VERSION:-unknown}" "$DOTFILES_MISE_MIN_VERSION" >&2
-		return 1
+	if [[ -n "${DOTFILES_MISE_BIN:-}" ]]; then
+		if [[ ! -x "$DOTFILES_MISE_BIN" ]]; then
+			printf 'Error: DOTFILES_MISE_BIN is not executable: %s\n' "$DOTFILES_MISE_BIN" >&2
+			return 1
+		fi
+		mise="$DOTFILES_MISE_BIN"
+	else
+		mise="$(command -v mise 2>/dev/null || true)"
+		if [[ -z "$mise" || ! -x "$mise" ]]; then
+			printf 'Error: mise is not installed or not found on PATH. Run setup --gui on a full profile or install Mise first.\n' >&2
+			return 1
+		fi
 	fi
 	DOTFILES_MISE_SELECTED_BIN="$mise"
 }

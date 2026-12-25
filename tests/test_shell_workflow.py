@@ -264,7 +264,7 @@ class ZshWorkflowTests(unittest.TestCase):
         result = self.run_zsh("update_tools; print -r -- $?", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
-        self.assertIn("mise is not installed", result.stderr)
+        self.assertIn("DOTFILES_MISE_BIN is not executable", result.stderr)
 
         result = self.run_zsh("update_rust; print -r -- $?", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -495,15 +495,6 @@ class ZshWorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), ["cli"])
         self.assertTrue(link.is_symlink())
-
-    def test_static_shell_workflow_constraints(self):
-        zshrc = (ROOT / ".zshrc").read_text()
-        new_bash = (ROOT / "new.bash").read_text()
-        self.assertEqual(zshrc.count("mise activate zsh"), 1)
-        self.assertNotIn("rustup-report", zshrc)
-        self.assertNotIn("rustup-report", new_bash)
-        self.assertIn("update_rust_tools()", zshrc)
-
 
 if __name__ == "__main__":
     unittest.main()

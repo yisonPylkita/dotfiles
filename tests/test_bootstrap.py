@@ -60,6 +60,20 @@ class BootstrapTests(unittest.TestCase):
         self.fixture = self.root / "checkout"
         self.fixture.mkdir()
         self._copy_fixture()
+        self.sysbin = self.root / "sysbin"
+        self.sysbin.mkdir()
+        for name in (
+            "sh", "bash", "cat", "grep", "sed", "awk", "sort", "uniq", "wc",
+            "head", "tail", "ls", "rm", "cp", "mv", "mkdir", "rmdir", "chmod",
+            "chown", "readlink", "stat", "date", "find", "dirname", "basename",
+            "tr", "cut", "id", "uname", "vi", "vim", "nvim", "less", "stty",
+            "tput", "locale", "ps", "mktemp", "touch", "ln", "env", "install",
+            "sleep", "whoami", "hostname", "shasum", "sha256sum", "cmp", "diff",
+            "xargs", "tee",
+        ):
+            source = shutil.which(name, path="/usr/bin:/bin:/usr/sbin:/sbin")
+            if source:
+                (self.sysbin / name).symlink_to(os.path.realpath(source))
 
     def tearDown(self):
         self.temp.cleanup()
@@ -140,16 +154,7 @@ class BootstrapTests(unittest.TestCase):
         apt_state.touch()
         npm_state.touch()
         rustup_default.touch()
-        fake_mise.write_text(
-            "#!/bin/sh\n"
-            'case "$1" in\n'
-            '  --version) printf "2026.12.16 macos-arm64\\n" ;;\n'
-            '  upgrade)\n'
-            '    if [ "$2" = "--help" ]; then printf "Flags:\\n  --global --dry-run\\n"; fi\n'
-            '    ;;\n'
-            'esac\n'
-            'exit 0\n'
-        )
+        fake_mise.write_text("#!/bin/sh\nexit 0\n")
         fake_mise.chmod(0o755)
 
         self._write_shim(
@@ -393,8 +398,7 @@ class BootstrapTests(unittest.TestCase):
             "uv",
             'printf "uv %s\\n" "$*" >> "$CALL_LOG"\nexit 0',
         )
-        for name in ["zsh", "starship", "ripgrep", "lsd", "bat", "gitui", "zellij"]:
-            self._write_shim(shim_dir, name, "exit 0")
+        self._write_shim(shim_dir, "zsh", "exit 0")
 
         rustup = cargo_bin / "rustup"
         rustup.write_text(
@@ -423,10 +427,7 @@ class BootstrapTests(unittest.TestCase):
                     str(shim_dir),
                     str(installed_bin),
                     str(brew_prefix / "bin"),
-                    "/usr/bin",
-                    "/bin",
-                    "/usr/sbin",
-                    "/sbin",
+                    str(self.sysbin),
                 ]
             ),
             "SHELL": "/bin/bash",
@@ -453,14 +454,6 @@ class BootstrapTests(unittest.TestCase):
             "CARGO_INSTALL_ROOT": str(self.root / "project-install"),
             "BREW_PREFIX_DIR": str(brew_prefix),
             "INSTALLED_BIN": str(installed_bin),
-            "DOTFILES_MISE_SEARCH_PATHS": os.pathsep.join(
-                [
-                    str(installed_bin / "mise"),
-                    str(brew_prefix / "bin/mise"),
-                    str(self.home / ".local/bin/mise"),
-                ]
-            ),
-            "DOTFILES_MISE_SYSTEM_BIN": str(installed_bin / "mise"),
             "FAKE_MISE": str(fake_mise),
             "MISE_KEY_FIXTURE": str(ROOT / "tests/fixtures/mise-gpg-key.pub"),
             "DOTFILES_MISE_APT_KEYRING": str(apt_keyring),
@@ -570,6 +563,51 @@ class BootstrapTests(unittest.TestCase):
             (self.home / ".config/opencode/skills/chrome-devtools/SKILL.md").is_file()
         )
         self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+
+    def test_existing_mise_on_path_is_used_without_package_install(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        mise_on_path = Path(env["INSTALLED_BIN"]) / "mise"
+        shutil.copy2(env["FAKE_MISE"], mise_on_path)
+        mise_on_path.chmod(0o755)
+        result = self._run(env, "--gui")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Using Mise at {mise_on_path}", result.stdout)
+        calls = Path(env["CALL_LOG"]).read_text()
+        self.assertNotIn("brew install --force-bottle mise", calls)
+        self.assertIn("cli-install", calls)
+
+    def test_explicit_bootstrap_mise_binary_is_used_without_package_install(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        explicit_mise = self.root / "explicit-mise"
+        shutil.copy2(env["FAKE_MISE"], explicit_mise)
+        explicit_mise.chmod(0o755)
+        env["DOTFILES_MISE_BIN"] = str(explicit_mise)
+        result = self._run(env, "--gui")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Using Mise at {explicit_mise}", result.stdout)
+        calls = Path(env["CALL_LOG"]).read_text()
+        self.assertNotIn("brew install --force-bottle mise", calls)
+        self.assertNotIn("brew upgrade --force-bottle mise", calls)
+        self.assertIn("cli-install", calls)
+
+    def test_invalid_explicit_bootstrap_mise_binary_fails_clearly(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        invalid_mise = self.root / "missing-explicit-mise"
+        env["DOTFILES_MISE_BIN"] = str(invalid_mise)
+        result = self._run(env, "--gui")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DOTFILES_MISE_BIN is not executable", result.stderr)
+        self.assertIn(str(invalid_mise), result.stderr)
+        calls = Path(env["CALL_LOG"]).read_text() if Path(env["CALL_LOG"]).exists() else ""
+        self.assertNotIn("brew install --force-bottle mise", calls)
+        self.assertNotIn("cli-install", calls)
+        self.assertNotIn("All done", result.stdout)
 
     def test_macos_optional_opencode_install_failure_continues_and_reports_retry(self):
         env = self._environment("Darwin")
