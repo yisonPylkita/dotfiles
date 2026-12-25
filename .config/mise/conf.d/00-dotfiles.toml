@@ -1,0 +1,12 @@
+[tools]
+"aqua:starship/starship"  = "latest"
+"aqua:BurntSushi/ripgrep" = "latest"
+"aqua:lsd-rs/lsd"        = "latest"
+"aqua:sharkdp/bat"        = "latest"
+"aqua:gitui-org/gitui"    = "latest"
+"aqua:zellij-org/zellij" = "latest"
+
+[settings]
+jobs = 8
+fetch_remote_versions_cache = "1h"
+minimum_release_age = "24h"

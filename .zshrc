@@ -10,10 +10,56 @@ if command -v fnm >/dev/null 2>&1; then
 	eval "$(fnm env --use-on-cd --shell zsh)"
 fi
 
+# fzf - commands history fuzzy finder. Also interactive files searcher
+# Prefer the cloned fzf (with shell integration) over an older system package.
+if [[ -d "$HOME/.fzf/bin" ]]; then
+	path=("$HOME/.fzf/bin" $path)
+fi
+[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
+
+# Rust
+if [[ -r "$HOME/.cargo/env" ]]; then
+	source "$HOME/.cargo/env"
+fi
+
+# MacOS stuff
+if [[ -d "/Applications/Visual Studio Code.app/Contents/Resources/app/bin" ]]; then
+	export PATH="$PATH:/Applications/Visual Studio Code.app/Contents/Resources/app/bin"
+fi
+
+# Homebrew on Linux
+[[ -f "/home/linuxbrew/.linuxbrew/bin/brew" ]] && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+
+export GOPATH="$HOME/go"
+export PATH="$PATH:$GOPATH/bin"
+
+path=("$HOME/.cargo/bin" "$HOME/.local/bin" $path)
+
+mise_data_dir="${MISE_DATA_DIR:-}"
+if [[ -n "$mise_data_dir" && "$mise_data_dir" != /* ]]; then
+	mise_data_dir=''
+fi
+if [[ -z "$mise_data_dir" ]]; then
+	mise_data_xdg="${XDG_DATA_HOME:-$HOME/.local/share}"
+	if [[ "$mise_data_xdg" != /* ]]; then
+		mise_data_xdg="$HOME/.local/share"
+	fi
+	while [[ "$mise_data_xdg" == */ && "$mise_data_xdg" != "/" ]]; do
+		mise_data_xdg="${mise_data_xdg%/}"
+	done
+	mise_data_dir="$mise_data_xdg/mise"
+fi
+mise_shims_dir="$mise_data_dir/shims"
+if command -v mise >/dev/null 2>&1; then
+	eval "$(mise activate zsh)"
+fi
+
 # Prompt
-if command -v starship >/dev/null 2>&1; then
+starship_path="$(command -v starship 2>/dev/null || true)"
+if [[ -n "$starship_path" && "$starship_path" != "$mise_shims_dir/starship" ]]; then
 	eval "$(starship init zsh)"
 fi
+unset mise_data_dir mise_data_xdg mise_shims_dir starship_path
 
 # ZSH history settings - Never expire history
 HISTFILE="$HOME/.zsh_history"
@@ -25,7 +71,7 @@ setopt INC_APPEND_HISTORY     # Write to history file immediately, not when shel
 setopt SHARE_HISTORY          # Share history between all sessions
 setopt HIST_EXPIRE_DUPS_FIRST # Expire duplicate entries first when trimming history
 setopt HIST_IGNORE_DUPS       # Don't record an entry that was just recorded again
-setopt HIST_IGNORE_ALL_DUPS   # Delete old recorded entry if new entry is a duplicate
+setopt HIST_IGNORE_ALL_DUPS   # Delete old recorded entry if it is a new duplicate
 setopt HIST_FIND_NO_DUPS      # Do not display a line previously found
 setopt HIST_IGNORE_SPACE      # Don't record an entry starting with a space
 setopt HIST_SAVE_NO_DUPS      # Don't write duplicate entries in the history file
@@ -51,20 +97,26 @@ get_preferred_editor() {
 	echo 'vi'
 }
 
-update_rust() {
-	command -v dotfiles-rust-update >/dev/null 2>&1 || return 0
-	dotfiles-rust-update
-	local update_status=$?
-	command -v rustup-report >/dev/null 2>&1 && env -u RUSTUP_TOOLCHAIN CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" rustup-report
-	return $update_status
-}
-
 if [[ -z "${EDITOR:-}" ]]; then
 	export EDITOR="$(get_preferred_editor)"
 fi
 
+update_rust() {
+	if ! command -v dotfiles-rustup-update >/dev/null 2>&1; then
+		return 0
+	fi
+	dotfiles-rustup-update
+}
+
+update_tools() {
+	if ! command -v dotfiles-cli-update >/dev/null 2>&1; then
+		return 0
+	fi
+	dotfiles-cli-update "$@"
+}
+
 update_rust_tools() {
-	command -v dotfiles-rust-update >/dev/null 2>&1 && dotfiles-rust-update tools
+	update_tools "$@"
 }
 
 update_system() {
@@ -94,8 +146,18 @@ alias gcmsg='git commit -S -m'
 alias grbi='git rebase -i'
 alias gcl='git clean -fdx'
 sau() {
-	update_system || return
+	local rc
+	update_system
+	rc=$?
+	if (( rc != 0 )); then
+		return $rc
+	fi
 	update_rust
+	rc=$?
+	if (( rc != 0 )); then
+		return $rc
+	fi
+	update_tools
 }
 alias sai='sudo apt install'
 alias htop='htop -d10'
@@ -103,26 +165,6 @@ alias htop='htop -d10'
 alias dps='docker ps'
 alias dpsa='docker ps --all'
 alias dc='docker-compose'
-
-# fzf - commands history fuzzy finder. Also interactive files searcher
-# Prefer the cloned fzf (with shell integration) over an older system package.
-if [[ -d "$HOME/.fzf/bin" ]]; then
-	path=("$HOME/.fzf/bin" $path)
-fi
-[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
-
-# Rust
-if [[ -r "$HOME/.cargo/env" ]]; then
-	source "$HOME/.cargo/env"
-fi
-
-# MacOS stuff
-if [[ -d "/Applications/Visual Studio Code.app/Contents/Resources/app/bin" ]]; then
-	export PATH="$PATH:/Applications/Visual Studio Code.app/Contents/Resources/app/bin"
-fi
-
-# Homebrew on Linux
-[[ -f "/home/linuxbrew/.linuxbrew/bin/brew" ]] && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
 
 alias gcm="git checkout main"
 
@@ -132,9 +174,6 @@ alias cr='git rev-parse --is-inside-work-tree >/dev/null 2>&1 && cd "$(git rev-p
 if command -v direnv >/dev/null 2>&1; then
 	eval "$(direnv hook zsh)"
 fi
-
-export GOPATH="$HOME/go"
-export PATH="$PATH:$GOPATH/bin"
 
 export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"
@@ -157,7 +196,6 @@ loop() {
 }
 
 # Local / machine-specific overrides (not tracked)
-path=("$HOME/.cargo/bin" "$HOME/.local/bin" $path)
 if [[ -r "$HOME/.zsh_local" ]]; then
 	source "$HOME/.zsh_local"
 fi

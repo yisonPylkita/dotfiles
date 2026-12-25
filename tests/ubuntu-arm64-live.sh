@@ -1,0 +1,585 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2024,SC2337
+set -euo pipefail
+
+staging="${1:-/tmp/dotfiles}"
+evidence="/tmp/dotfiles-live-evidence"
+standard_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+expected_key_sha="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
+
+fail() {
+	printf 'FAIL: %s\n' "$*" >&2
+	exit 1
+}
+
+section() {
+	printf '\n=== %s ===\n' "$*"
+}
+
+assert_eq() {
+	if [[ "$1" != "$2" ]]; then
+		fail "expected '$2' but got '$1': ${3:-}"
+	fi
+}
+
+user_path() {
+	local home="$1"
+	printf '%s\n' "$home/.cargo/bin:$home/.local/bin:$standard_path"
+}
+
+user_out() {
+	local user="$1"
+	local home="$2"
+	shift 2
+	sudo -u "$user" -H env -i HOME="$home" USER="$user" LOGNAME="$user" \
+		SHELL=/bin/bash PATH="$(user_path "$home")" TERM=xterm-256color LANG=en_US.UTF-8 "$@"
+}
+
+run_user_log() {
+	local user="$1"
+	local home="$2"
+	local label="$3"
+	shift 3
+	local log="$evidence/$label.log"
+	if sudo -u "$user" -H env -i HOME="$home" USER="$user" LOGNAME="$user" \
+		SHELL=/bin/bash PATH="$(user_path "$home")" TERM=xterm-256color LANG=en_US.UTF-8 "$@" \
+		>"$log" 2>&1; then
+		return 0
+	fi
+	tail -120 "$log" >&2 || true
+	fail "$label exited nonzero"
+}
+
+configured_hash() {
+	sha256sum "$1" | awk '{print $1}'
+}
+
+mise_which_user() {
+	local user="$1"
+	local home="$2"
+	local bin="$3"
+	user_out "$user" "$home" /usr/bin/mise which "$bin"
+}
+
+six_snapshot() {
+	local user="$1"
+	local home="$2"
+	local bin which_path path hash mtime
+	for bin in starship rg lsd bat gitui zellij; do
+		which_path="$(mise_which_user "$user" "$home" "$bin")"
+		path="$(readlink -f "$which_path")"
+		hash="$(sha256sum "$path" | awk '{print $1}')"
+		mtime="$(stat -c %Y "$path")"
+		printf '%s\t%s\t%s\t%s\t%s\n' "$bin" "$hash" "$mtime" "$which_path" "$path"
+	done
+}
+
+installs_snapshot() {
+	local root="$1"
+	find "$root" -type f -printf '%p\t%s\t%T@\n' 2>/dev/null | sort
+}
+
+[[ "$(id -u)" == 0 ]] || fail "run as root inside the disposable Ubuntu guest"
+[[ -f /etc/os-release ]] || fail "missing /etc/os-release"
+. /etc/os-release
+[[ "${ID:-}" == "ubuntu" ]] || fail "expected Ubuntu, found ${ID:-unknown}"
+[[ "${VERSION_ID:-}" == "26.04" ]] || fail "expected Ubuntu 26.04, found ${VERSION_ID:-unknown}"
+assert_eq "$(uname -m)" "aarch64" "architecture"
+assert_eq "$(dpkg --print-architecture)" "arm64" "dpkg architecture"
+[[ -d "$staging" ]] || fail "staging checkout is missing: $staging"
+
+rm -rf "$evidence"
+mkdir -p "$evidence"
+
+section "Installing guest prerequisites"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+	python3 python3-venv python3-pip shellcheck file locales ca-certificates git curl \
+	>"$evidence/apt-prerequisites.log" 2>&1
+locale-gen en_US.UTF-8 >/dev/null 2>&1 || true
+
+section "Checking clean guest preconditions"
+if command -v mise >/dev/null 2>&1; then
+	fail "mise was preinstalled on the guest"
+fi
+if dpkg-query -W mise >/dev/null 2>&1; then
+	fail "mise package was preinstalled on the guest"
+fi
+for tool in starship rg lsd bat gitui zellij; do
+	if command -v "$tool" >/dev/null 2>&1; then
+		fail "$tool was preinstalled on the guest"
+	fi
+done
+
+section "Creating ordinary non-root test accounts"
+for user in dotmin dotfull; do
+	if id "$user" >/dev/null 2>&1; then
+		userdel -r "$user" >/dev/null 2>&1 || true
+	fi
+	useradd -m -s /bin/bash "$user"
+done
+printf 'dotmin ALL=(ALL) NOPASSWD:ALL\ndotfull ALL=(ALL) NOPASSWD:ALL\n' \
+	> /etc/sudoers.d/dotfiles-live-test
+chmod 440 /etc/sudoers.d/dotfiles-live-test
+for user in dotmin dotfull; do
+	rm -rf "/home/$user/dotfiles"
+	cp -a "$staging" "/home/$user/dotfiles"
+	rm -f "/home/$user/dotfiles"/._* 2>/dev/null || true
+	chown -R "$user:$user" "/home/$user/dotfiles"
+done
+
+section "Minimal profile first run"
+run_user_log dotmin /home/dotmin min-first bash -c \
+	'cd /home/dotmin/dotfiles && bash ./new.bash'
+for file in .zshrc .zshenv .zprofile; do
+	[[ -L "/home/dotmin/$file" ]] || fail "minimal link missing: $file"
+	assert_eq "$(readlink "/home/dotmin/$file")" "/home/dotmin/dotfiles/$file" "minimal link target"
+done
+for file in .zsh_local .zshenv_local .config/dotfiles/setup.local.bash; do
+	[[ -f "/home/dotmin/$file" && ! -L "/home/dotmin/$file" ]] || fail "minimal private file missing: $file"
+done
+[[ ! -e /home/dotmin/.config/mise ]] || fail "minimal profile linked Mise configuration"
+for file in dotfiles-cli-install dotfiles-cli-update dotfiles-rustup-update dotfiles-rust-update; do
+	[[ ! -e "/home/dotmin/.local/bin/$file" ]] || fail "minimal profile linked $file"
+done
+[[ ! -e /home/dotmin/.vimrc ]] || fail "minimal profile linked editor config"
+[[ ! -e /home/dotmin/.local/share/mise ]] || fail "minimal profile installed Mise state"
+if command -v mise >/dev/null 2>&1; then
+	fail "minimal profile installed mise"
+fi
+run_user_log dotmin /home/dotmin min-shell-first zsh -l -i -c \
+	'alias la; command -v mise >/dev/null 2>&1 && exit 9 || true; update_tools; echo tools=$?; update_rust; echo rust=$?'
+grep -q "la='ls -la'" "$evidence/min-shell-first.log" || fail "minimal la alias did not fall back to ls"
+grep -q '^tools=0$' "$evidence/min-shell-first.log" || fail "minimal update_tools did not skip cleanly"
+grep -q '^rust=0$' "$evidence/min-shell-first.log" || fail "minimal update_rust did not skip cleanly"
+
+section "Minimal profile second run repairs links"
+rm -f /home/dotmin/.zshrc
+printf 'minimal drift\n' > /home/dotmin/.zshrc
+chown dotmin:dotmin /home/dotmin/.zshrc
+run_user_log dotmin /home/dotmin min-second bash -c \
+	'cd /home/dotmin/dotfiles && bash ./new.bash'
+[[ -L /home/dotmin/.zshrc ]] || fail "second minimal run did not restore .zshrc link"
+backup_file="$(find /home/dotmin/.local/state/dotfiles -path '*/originals/home/dotmin/.zshrc' -type f | head -1 || true)"
+[[ -n "$backup_file" && "$(cat "$backup_file")" == "minimal drift" ]] || fail "minimal drift backup missing"
+[[ ! -e /home/dotmin/.config/mise ]] || fail "second minimal run linked Mise configuration"
+run_user_log dotmin /home/dotmin min-shell-second zsh -l -i -c \
+	'alias la; update_tools; echo tools=$?; update_rust; echo rust=$?'
+grep -q "la='ls -la'" "$evidence/min-shell-second.log" || fail "second minimal shell alias wrong"
+grep -q '^tools=0$' "$evidence/min-shell-second.log" || fail "second minimal update_tools failed"
+grep -q '^rust=0$' "$evidence/min-shell-second.log" || fail "second minimal update_rust failed"
+
+section "Preparing narrowly scoped OpenCode CLI fixture"
+printf 'Live test exclusion: OpenCode CLI mcp list/debug config returns HTTP 500 in the current npm release; the unrelated OpenCode command is fixture-isolated.\n' >> "$evidence/exclusions.log"
+mkdir -p /home/dotfull/.cargo/bin
+cat > /home/dotfull/.cargo/bin/opencode <<'EOF'
+#!/bin/sh
+state="$HOME/.local/state/dotfiles-live-opencode"
+case "$1 $2" in
+	"mcp list")
+		if [ -f "$state" ]; then printf 'chrome-devtools connected\n'; else printf 'No MCP servers configured\n'; fi
+		;;
+	"mcp add")
+		mkdir -p "$(dirname "$state")"
+		printf 'chrome-devtools\n' > "$state"
+		mkdir -p "$HOME/.config/opencode"
+		printf '{"mcp":{"servers":{"chrome-devtools":{"type":"local","command":["/home/dotfull/dotfiles/bin/ai-chrome","mcp"]}}}}\n' > "$HOME/.config/opencode/opencode.json"
+		;;
+	"debug config")
+		if [ -f "$state" ]; then printf '[{"type":"document","info":{"mcp":{"servers":{"chrome-devtools":{"type":"local"}}}}}]\n'; else printf '[]\n'; fi
+		;;
+	*)
+		;;
+esac
+exit 0
+EOF
+chmod 755 /home/dotfull/.cargo/bin/opencode
+chown -R dotfull:dotfull /home/dotfull/.cargo
+
+section "Full profile first run"
+run_user_log dotfull /home/dotfull full-first bash -c \
+	'cd /home/dotfull/dotfiles && bash ./new.bash --gui'
+
+section "Verifying Mise installation, links and configuration"
+[[ -x /usr/bin/mise ]] || fail "/usr/bin/mise is missing after full setup"
+dpkg-query -W -f='${Status}\n' mise | grep -q 'install ok installed' || fail "mise apt package missing"
+apt-cache policy mise | grep -q 'mise.jdx.dev/deb' || fail "mise package did not come from mise.jdx.dev/deb"
+[[ -f /etc/apt/keyrings/mise-archive-keyring.asc ]] || fail "Mise APT keyring missing"
+assert_eq "$(configured_hash /etc/apt/keyrings/mise-archive-keyring.asc)" "$expected_key_sha" "Mise keyring checksum"
+grep -Fqx 'deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.asc] https://mise.jdx.dev/deb stable main' \
+	/etc/apt/sources.list.d/mise.list || fail "Mise APT source is wrong"
+for file in .zshrc .zshenv .zprofile .config/mise/conf.d/00-dotfiles.toml; do
+	[[ -L "/home/dotfull/$file" ]] || fail "full link missing: $file"
+	assert_eq "$(readlink "/home/dotfull/$file")" "/home/dotfull/dotfiles/$file" "full link target"
+done
+for file in dotfiles-cli-install dotfiles-cli-update dotfiles-rustup-update dotfiles-rust-update rustup-report; do
+	[[ -L "/home/dotfull/.local/bin/$file" ]] || fail "full link missing: $file"
+	assert_eq "$(readlink "/home/dotfull/.local/bin/$file")" "/home/dotfull/dotfiles/bin/$file" "full link target"
+done
+[[ ! -e /home/dotfull/.local/bin/cargo-binstall-latest ]] || fail "obsolete cargo-binstall-latest link exists"
+user_out dotfull /home/dotfull /usr/bin/mise config ls > "$evidence/mise-config-ls.log"
+grep -q '00-dotfiles.toml' "$evidence/mise-config-ls.log" || fail "Mise did not load dotfiles fragment"
+assert_eq "$(user_out dotfull /home/dotfull /usr/bin/mise settings get jobs | tr -d '\"')" "8" "jobs setting"
+assert_eq "$(user_out dotfull /home/dotfull /usr/bin/mise settings get fetch_remote_versions_cache | tr -d '\"')" "1h" "cache setting"
+assert_eq "$(user_out dotfull /home/dotfull /usr/bin/mise settings get minimum_release_age | tr -d '\"')" "24h" "release age setting"
+for tool in starship rg lsd bat gitui zellij; do
+	shim="/home/dotfull/.local/share/mise/shims/$tool"
+	[[ -L "$shim" ]] || fail "Mise shim missing for $tool"
+	assert_eq "$(readlink -f "$shim")" "/usr/bin/mise" "shim target for $tool"
+done
+
+section "Verifying six managed tools, architecture and shell startup"
+run_user_log dotfull /home/dotfull full-login-shell zsh -l -c \
+	'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); printf "%s\t%s\n" "$c" "$p"; case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) exit 9 ;; esac; done; starship --version; rg --version | head -1; lsd --version; bat --version | head -1; gitui --version; zellij --version'
+run_user_log dotfull /home/dotfull full-interactive-shell zsh -l -i -c \
+	'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); printf "%s\t%s\n" "$c" "$p"; case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) exit 9 ;; esac; done; alias la; dupes=$(print -l -- $path | sort | uniq -d | wc -l); echo path_dupes=$dupes; [ "$dupes" -eq 0 ]; starship init zsh >/dev/null && echo starship-init-ok; zellij --version'
+grep -q "la='lsd -la'" "$evidence/full-interactive-shell.log" || fail "full la alias does not use lsd"
+grep -q '^path_dupes=0$' "$evidence/full-interactive-shell.log" || fail "interactive PATH has duplicates"
+grep -q '^starship-init-ok$' "$evidence/full-interactive-shell.log" || fail "starship init failed"
+for tool in starship rg lsd bat gitui zellij; do
+	path="$(mise_which_user dotfull /home/dotfull "$tool")"
+	resolved="$(readlink -f "$path")"
+	case "$resolved" in /home/dotfull/.local/share/mise/installs/*) ;; *) fail "$tool did not resolve through Mise: $path -> $resolved" ;; esac
+	file "$resolved" | grep -q 'ARM aarch64' || fail "$tool is not native ARM64: $(file "$resolved")"
+	printf '%s\t%s\t%s\t%s\n' "$tool" "$path" "$resolved" "$(file "$resolved")" >> "$evidence/full-tools-paths.log"
+	"$resolved" --version 2>&1 | head -1 >> "$evidence/full-tools-versions.log"
+done
+grep -q '^ripgrep [0-9]' "$evidence/full-tools-versions.log" || fail "rg command is not ripgrep"
+
+section "Project missing pin does not download during shell startup"
+mkdir -p /home/dotfull/missing-pin
+printf '[tools]\n"aqua:starship/starship" = "1.0.0"\n' > /home/dotfull/missing-pin/mise.toml
+chown -R dotfull:dotfull /home/dotfull/missing-pin
+start_ns="$(date +%s%N)"
+if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/zsh PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
+	zsh -l -i -c 'cd /home/dotfull/missing-pin; print shell-ok' \
+	>"$evidence/missing-pin-shell.log" 2>&1; then
+	cat "$evidence/missing-pin-shell.log" >&2
+	fail "shell startup in missing-pin project failed"
+fi
+end_ns="$(date +%s%N)"
+printf 'missing_pin_shell_ms=%s\n' "$(( (end_ns - start_ns) / 1000000 ))" >> "$evidence/missing-pin-shell.log"
+grep -q '^shell-ok$' "$evidence/missing-pin-shell.log" || fail "missing-pin shell did not complete"
+[[ ! -e /home/dotfull/.local/share/mise/installs/aqua-starship-starship/1.0.0 ]] || fail "shell startup installed missing project pin"
+[[ "$(ls -A /home/dotfull/missing-pin)" == "mise.toml" ]] || fail "shell startup changed missing-pin project files"
+if grep -q 'installing 1 tool\|installed 1 tool' "$evidence/missing-pin-shell.log"; then
+	fail "shell startup attempted to install missing project pin"
+fi
+
+section "Legacy Cargo copies stay preserved and Mise wins"
+for tool in starship rg lsd bat gitui zellij; do
+	printf '#!/bin/sh\necho legacy-%s\n' "$tool" > "/home/dotfull/.cargo/bin/$tool"
+	chmod 755 "/home/dotfull/.cargo/bin/$tool"
+	chown dotfull:dotfull "/home/dotfull/.cargo/bin/$tool"
+done
+if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/zsh PATH="/home/dotfull/.cargo/bin:$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	zsh -l -i -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; for c in starship rg lsd bat gitui zellij; do out=$("$c" --version 2>&1 | head -1); case "$out" in legacy-*) echo "LEGACY $c $out"; exit 9 ;; esac; done; echo legacy-shell-ok' \
+	>"$evidence/legacy-shell.log" 2>&1; then
+	cat "$evidence/legacy-shell.log" >&2
+	fail "Mise did not win over legacy Cargo copies in interactive shell"
+fi
+grep -q '^legacy-shell-ok$' "$evidence/legacy-shell.log" || fail "legacy shell check failed"
+if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/zsh PATH="/home/dotfull/.cargo/bin:$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	zsh -l -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; echo legacy-login-ok' \
+	>"$evidence/legacy-login-shell.log" 2>&1; then
+	cat "$evidence/legacy-login-shell.log" >&2
+	fail "Mise did not win over legacy Cargo copies in login shell"
+fi
+grep -q '^legacy-login-ok$' "$evidence/legacy-login-shell.log" || fail "legacy login shell check failed"
+run_user_log dotfull /home/dotfull duplicate-warning bash -c \
+	'PATH="/home/dotfull/.cargo/bin:$PATH" /home/dotfull/.local/bin/dotfiles-cli-install'
+grep -q 'duplicate starship found at /home/dotfull/.cargo/bin/starship' "$evidence/duplicate-warning.log" || fail "duplicate warning missing"
+grep -q 'Mise remains selected' "$evidence/duplicate-warning.log" || fail "duplicate warning missing Mise note"
+[[ -f /home/dotfull/.cargo/bin/starship ]] || fail "legacy Cargo binary was removed"
+
+section "Project override and update isolation"
+mkdir -p /home/dotfull/project-old
+cat > /home/dotfull/project-old/mise.toml <<'EOF'
+[tools]
+"aqua:sharkdp/bat" = "0.25.0"
+EOF
+printf '[toolchain]\nchannel = "pinned-project"\n' > /home/dotfull/project-old/rust-toolchain.toml
+chown -R dotfull:dotfull /home/dotfull/project-old
+run_user_log dotfull /home/dotfull project-install bash -c \
+	'cd /home/dotfull/project-old && /usr/bin/mise install'
+project_bat="$(user_out dotfull /home/dotfull bash -c 'cd /home/dotfull/project-old && /usr/bin/mise which bat')"
+case "$project_bat" in */0.25.0/*) ;; *) fail "project did not pin bat 0.25.0: $project_bat" ;; esac
+if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/zsh PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	zsh -l -i -c 'cd /home/dotfull/project-old && p=$(command -v bat) && printf "%s\n" "$p" && bat --version | head -1' \
+	>"$evidence/project-shell-override.log" 2>&1; then
+	cat "$evidence/project-shell-override.log" >&2
+	fail "project shell override failed"
+fi
+grep -q '/0.25.0/' "$evidence/project-shell-override.log" || fail "project shell did not use pinned bat 0.25.0"
+grep -q 'bat 0.25.0' "$evidence/project-shell-override.log" || fail "project bat version wrong"
+find /home/dotfull/project-old -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > "$evidence/project-files-before-update.tsv"
+installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-before-update.tsv"
+start_ns="$(date +%s%N)"
+run_user_log dotfull /home/dotfull project-update-dry bash -c \
+	'cd /home/dotfull/project-old && /home/dotfull/.local/bin/dotfiles-cli-update --dry-run'
+end_ns="$(date +%s%N)"
+printf 'project_dry_run_ms=%s\n' "$(( (end_ns - start_ns) / 1000000 ))"
+start_ns="$(date +%s%N)"
+run_user_log dotfull /home/dotfull project-update-real bash -c \
+	'cd /home/dotfull/project-old && /home/dotfull/.local/bin/dotfiles-cli-update'
+end_ns="$(date +%s%N)"
+printf 'project_real_update_ms=%s\n' "$(( (end_ns - start_ns) / 1000000 ))"
+find /home/dotfull/project-old -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > "$evidence/project-files-after-update.tsv"
+diff -u "$evidence/project-files-before-update.tsv" "$evidence/project-files-after-update.tsv" || fail "update_tools changed project files"
+installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-after-update.tsv"
+diff -u "$evidence/installs-before-update.tsv" "$evidence/installs-after-update.tsv" || fail "update_tools changed unrelated installations"
+
+section "Rust stable update leaves other toolchains and project pins intact"
+run_user_log dotfull /home/dotfull rust-install-extra bash -c \
+	'rustup toolchain install beta --profile minimal --no-self-update >/dev/null && rustup toolchain install nightly --profile minimal --no-self-update >/dev/null'
+rustup_toolchain_list_before="$(user_out dotfull /home/dotfull bash -c 'rustup toolchain list')"
+beta_dir="/home/dotfull/.rustup/toolchains/beta-$(user_out dotfull /home/dotfull bash -c 'rustc +beta -vV' | awk '/^host:/ {print $2}')"
+nightly_dir="/home/dotfull/.rustup/toolchains/nightly-$(user_out dotfull /home/dotfull bash -c 'rustc +nightly -vV' | awk '/^host:/ {print $2}')"
+find "$beta_dir" "$nightly_dir" -type f -printf '%p\t%s\t%T@\n' | sort > "$evidence/rust-extra-before.tsv"
+project_before="$(find /home/dotfull/project-old -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum)"
+if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	CARGO_HOME=/tmp/bogus-cargo RUSTUP_HOME=/tmp/bogus-rustup RUSTUP_TOOLCHAIN=pinned-project \
+	/home/dotfull/.local/bin/dotfiles-rustup-update > "$evidence/rust-update.log" 2>&1; then
+	cat "$evidence/rust-update.log" >&2
+	fail "dotfiles-rustup-update failed"
+fi
+rustup_toolchain_list_after="$(user_out dotfull /home/dotfull bash -c 'rustup toolchain list')"
+printf '%s\n' "$rustup_toolchain_list_before" | grep -q '^stable' || fail "stable toolchain missing before update"
+printf '%s\n' "$rustup_toolchain_list_before" | grep -q '^beta' || fail "beta toolchain missing before update"
+printf '%s\n' "$rustup_toolchain_list_before" | grep -q '^nightly' || fail "nightly toolchain missing before update"
+printf '%s\n' "$rustup_toolchain_list_after" | grep -q '^stable' || fail "stable toolchain missing after update"
+printf '%s\n' "$rustup_toolchain_list_after" | grep -q '^beta' || fail "beta toolchain removed by update"
+printf '%s\n' "$rustup_toolchain_list_after" | grep -q '^nightly' || fail "nightly toolchain removed by update"
+find "$beta_dir" "$nightly_dir" -type f -printf '%p\t%s\t%T@\n' | sort > "$evidence/rust-extra-after.tsv"
+diff -u "$evidence/rust-extra-before.tsv" "$evidence/rust-extra-after.tsv" || fail "rustup update changed beta or nightly toolchains"
+project_after="$(find /home/dotfull/project-old -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum)"
+assert_eq "$project_after" "$project_before" "project files changed by rust update"
+
+section "Fast repeat CLI updates"
+six_snapshot dotfull /home/dotfull > "$evidence/six-before-updates.tsv"
+mise_cache_snapshot() {
+	local base
+	for base in /home/dotfull/.cache/mise /home/dotfull/.local/share/mise/downloads; do
+		if [[ -d "$base" ]]; then
+			find "$base" -type f -printf '%p\t%s\t%T@\n'
+		fi
+	done | sort
+}
+mise_cache_snapshot > "$evidence/mise-cache-before-updates.tsv"
+start_ns="$(date +%s%N)"
+run_user_log dotfull /home/dotfull update-dry bash -c '/home/dotfull/.local/bin/dotfiles-cli-update --dry-run'
+end_ns="$(date +%s%N)"
+dry_ms="$(( (end_ns - start_ns) / 1000000 ))"
+start_ns="$(date +%s%N)"
+run_user_log dotfull /home/dotfull update-first bash -c '/home/dotfull/.local/bin/dotfiles-cli-update'
+end_ns="$(date +%s%N)"
+first_ms="$(( (end_ns - start_ns) / 1000000 ))"
+start_ns="$(date +%s%N)"
+run_user_log dotfull /home/dotfull update-second bash -c '/home/dotfull/.local/bin/dotfiles-cli-update'
+end_ns="$(date +%s%N)"
+second_ms="$(( (end_ns - start_ns) / 1000000 ))"
+printf 'dry_run_ms=%s\nfirst_update_ms=%s\nsecond_update_ms=%s\n' "$dry_ms" "$first_ms" "$second_ms" | tee "$evidence/update-timings.log"
+for log in update-dry update-first update-second; do
+	grep -q 'All tools are up to date' "$evidence/$log.log" || fail "$log did not report up-to-date tools"
+	if grep -q 'downloading\|installed 1 tool\|Upgraded' "$evidence/$log.log"; then
+		fail "$log unexpectedly downloaded or upgraded a tool"
+	fi
+done
+six_snapshot dotfull /home/dotfull > "$evidence/six-after-updates.tsv"
+diff -u "$evidence/six-before-updates.tsv" "$evidence/six-after-updates.tsv" || fail "repeat updates changed managed binaries"
+mise_cache_snapshot > "$evidence/mise-cache-after-updates.tsv"
+diff -u "$evidence/mise-cache-before-updates.tsv" "$evidence/mise-cache-after-updates.tsv" || fail "repeat updates changed Mise download cache"
+
+section "Missing shim and missing binary repair"
+rm -f /home/dotfull/.local/share/mise/shims/zellij
+run_user_log dotfull /home/dotfull repair-shim bash -c '/home/dotfull/.local/bin/dotfiles-cli-install'
+[[ -L /home/dotfull/.local/share/mise/shims/zellij ]] || fail "missing shim was not repaired"
+six_snapshot dotfull /home/dotfull > "$evidence/six-after-shim-repair.tsv"
+diff -u "$evidence/six-after-updates.tsv" "$evidence/six-after-shim-repair.tsv" || fail "shim repair changed binaries"
+gitui_path="$(mise_which_user dotfull /home/dotfull gitui)"
+gitui_resolved="$(readlink -f "$gitui_path")"
+rm -f "$gitui_resolved"
+other_before="$(for bin in starship rg lsd bat zellij; do path="$(readlink -f "$(mise_which_user dotfull /home/dotfull "$bin")")"; printf '%s\t%s\t%s\n' "$bin" "$(sha256sum "$path" | awk '{print $1}')" "$(stat -c %Y "$path")"; done)"
+run_user_log dotfull /home/dotfull repair-binary bash -c '/home/dotfull/.local/bin/dotfiles-cli-install'
+grep -q 'Repairing incomplete Mise installation: aqua:gitui-org/gitui' "$evidence/repair-binary.log" || fail "missing binary repair was not reported"
+gitui_repaired="$(readlink -f "$(mise_which_user dotfull /home/dotfull gitui)")"
+[[ -x "$gitui_repaired" ]] || fail "missing binary was not repaired"
+other_after="$(for bin in starship rg lsd bat zellij; do path="$(readlink -f "$(mise_which_user dotfull /home/dotfull "$bin")")"; printf '%s\t%s\t%s\n' "$bin" "$(sha256sum "$path" | awk '{print $1}')" "$(stat -c %Y "$path")"; done)"
+assert_eq "$other_after" "$other_before" "repair changed healthy tools"
+
+section "Isolated single-tool upgrade fixture"
+fixture="/home/dotfull/upgrade-fixture"
+mkdir -p "$fixture/home" "$fixture/config/mise/conf.d" "$fixture/data" "$fixture/cache" "$fixture/state"
+python3 - /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/config/mise/conf.d/00-dotfiles.toml" <<'PY'
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+Path(sys.argv[2]).write_text(src.replace('"aqua:sharkdp/bat"        = "latest"', '"aqua:sharkdp/bat"        = "0.25.0"'))
+PY
+chown -R dotfull:dotfull "$fixture"
+fixture_env=(HOME="$fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" XDG_CACHE_HOME="$fixture/cache" XDG_STATE_HOME="$fixture/state" DOTFILES_MISE_BIN=/usr/bin/mise)
+fixture_snapshot() {
+	local bin path resolved version
+	for bin in starship rg lsd bat gitui zellij; do
+		path="$(sudo -u dotfull -H env -i "${fixture_env[@]}" /usr/bin/mise which "$bin")"
+		resolved="$(readlink -f "$path")"
+		version="$("$resolved" --version 2>/dev/null | head -1 || true)"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$bin" "$version" "$(sha256sum "$resolved" | awk '{print $1}')" "$(stat -c %Y "$resolved")" "$path" "$resolved"
+	done
+}
+if ! sudo -u dotfull -H env -i "${fixture_env[@]}" \
+	/home/dotfull/dotfiles/bin/dotfiles-cli-install > "$evidence/fixture-install-old.log" 2>&1; then
+	cat "$evidence/fixture-install-old.log" >&2
+	fail "fixture install failed"
+fi
+fixture_snapshot > "$evidence/fixture-before-upgrade.tsv"
+global_bat_version="$(mise_which_user dotfull /home/dotfull bat)"
+global_bat_version="$("$global_bat_version" --version 2>/dev/null | head -1 || true)"
+cp /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/config/mise/conf.d/00-dotfiles.toml"
+chown dotfull:dotfull "$fixture/config/mise/conf.d/00-dotfiles.toml"
+if ! sudo -u dotfull -H env -i "${fixture_env[@]}" \
+	/home/dotfull/dotfiles/bin/dotfiles-cli-update > "$evidence/fixture-upgrade.log" 2>&1; then
+	cat "$evidence/fixture-upgrade.log" >&2
+	fail "fixture upgrade failed"
+fi
+fixture_after="$(fixture_snapshot)"
+before_changed="$(cut -f1-4 "$evidence/fixture-before-upgrade.tsv" | grep -v '^bat' || true)"
+after_changed="$(printf '%s\n' "$fixture_after" | cut -f1-4 | grep -v '^bat' || true)"
+assert_eq "$after_changed" "$before_changed" "fixture upgrade changed non-bat tools"
+printf '%s\n' "$fixture_after" | grep '^bat' | grep -qF "$global_bat_version" || fail "fixture bat did not upgrade to $global_bat_version"
+grep -q 'Upgraded 1 tool' "$evidence/fixture-upgrade.log" || fail "fixture upgrade log did not report one tool"
+grep -q 'aqua:sharkdp/bat' "$evidence/fixture-upgrade.log" || fail "fixture upgrade log did not name bat"
+printf '%s\n' "$fixture_after" > "$evidence/fixture-after-upgrade.tsv"
+
+section "User config precedence and conflicting definitions"
+user_fixture="/home/dotfull/config-fixture"
+mkdir -p "$user_fixture/home" "$user_fixture/config/mise" "$user_fixture/state"
+cat > "$user_fixture/config/mise/config.toml" <<'EOF'
+[tools]
+"aqua:jqlang/jq" = "latest"
+
+[settings]
+jobs = 2
+minimum_release_age = "7d"
+fetch_remote_versions_cache = "30m"
+EOF
+chown -R dotfull:dotfull "$user_fixture"
+config_hash_before="$(sha256sum "$user_fixture/config/mise/config.toml" | awk '{print $1}')"
+if ! sudo -u dotfull -H env -i HOME="$user_fixture/home" USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	XDG_CONFIG_HOME="$user_fixture/config" XDG_STATE_HOME="$user_fixture/state" \
+	bash /home/dotfull/dotfiles/setup-config.sh --gui > "$evidence/user-config-setup.log" 2>&1; then
+	cat "$evidence/user-config-setup.log" >&2
+	fail "setup-config failed with existing user Mise config"
+fi
+[[ -L "$user_fixture/config/mise/conf.d/00-dotfiles.toml" ]] || fail "fragment not linked into user config fixture"
+assert_eq "$(sha256sum "$user_fixture/config/mise/config.toml" | awk '{print $1}')" "$config_hash_before" "existing user Mise config was changed"
+assert_eq "$(sudo -u dotfull -H env -i HOME="$user_fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$user_fixture/config" XDG_STATE_HOME="$user_fixture/state" /usr/bin/mise settings get jobs | tr -d '\"')" "2" "user jobs override"
+assert_eq "$(sudo -u dotfull -H env -i HOME="$user_fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$user_fixture/config" XDG_STATE_HOME="$user_fixture/state" /usr/bin/mise settings get minimum_release_age | tr -d '\"')" "7d" "user release age override"
+assert_eq "$(sudo -u dotfull -H env -i HOME="$user_fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$user_fixture/config" XDG_STATE_HOME="$user_fixture/state" /usr/bin/mise settings get fetch_remote_versions_cache | tr -d '\"')" "30m" "user cache override"
+if ! sudo -u dotfull -H env -i HOME="$user_fixture/home" USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	XDG_CONFIG_HOME="$user_fixture/config" XDG_DATA_HOME=/home/dotfull/.local/share \
+	XDG_CACHE_HOME=/home/dotfull/.cache XDG_STATE_HOME="$user_fixture/state" \
+	DOTFILES_MISE_BIN=/usr/bin/mise \
+	/home/dotfull/dotfiles/bin/dotfiles-cli-install > "$evidence/user-config-install.log" 2>&1; then
+	cat "$evidence/user-config-install.log" >&2
+	fail "install helper failed with unrelated user tool"
+fi
+assert_eq "$(sha256sum "$user_fixture/config/mise/config.toml" | awk '{print $1}')" "$config_hash_before" "user config changed by install helper"
+if sudo -u dotfull -H env -i HOME="$user_fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$user_fixture/config" XDG_DATA_HOME=/home/dotfull/.local/share XDG_CACHE_HOME=/home/dotfull/.cache XDG_STATE_HOME="$user_fixture/state" /usr/bin/mise which jq >/dev/null 2>&1; then
+	fail "unrelated user tool jq was installed by setup"
+fi
+alias_fixture="/home/dotfull/conflict-fixture"
+mkdir -p "$alias_fixture/home" "$alias_fixture/config/mise/conf.d" "$alias_fixture/state"
+ln -s /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$alias_fixture/config/mise/conf.d/00-dotfiles.toml"
+printf '[tools]\nbat = "0.25.0"\n' > "$alias_fixture/config/mise/config.toml"
+alias_hash="$(sha256sum "$alias_fixture/config/mise/config.toml" | awk '{print $1}')"
+chown -R dotfull:dotfull "$alias_fixture"
+set +e
+sudo -u dotfull -H env -i HOME="$alias_fixture/home" USER=dotfull LOGNAME=dotfull \
+	SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
+	XDG_CONFIG_HOME="$alias_fixture/config" XDG_DATA_HOME=/home/dotfull/.local/share \
+	XDG_CACHE_HOME=/home/dotfull/.cache XDG_STATE_HOME="$alias_fixture/state" \
+	DOTFILES_MISE_BIN=/usr/bin/mise \
+	/home/dotfull/dotfiles/bin/dotfiles-cli-install > "$evidence/conflict-install.out" 2> "$evidence/conflict-install.err"
+conflict_rc=$?
+set -e
+[[ "$conflict_rc" -ne 0 ]] || fail "conflicting Mise tool definition was not rejected"
+grep -q 'conflicting existing global Mise tool definition bat' "$evidence/conflict-install.err" || fail "conflict error did not explain the conflict"
+assert_eq "$(sha256sum "$alias_fixture/config/mise/config.toml" | awk '{print $1}')" "$alias_hash" "conflicting user config was changed"
+
+section "Full profile second run is idempotent and prunes stale repo links"
+rm -f /home/dotfull/.zshrc
+printf 'full drift\n' > /home/dotfull/.zshrc
+chown dotfull:dotfull /home/dotfull/.zshrc
+stale_link="/home/dotfull/.local/bin/cargo-binstall-latest"
+ln -sfn /home/dotfull/dotfiles/bin/cargo-binstall-latest "$stale_link"
+printf '%s\n' "$stale_link" >> /home/dotfull/.local/state/dotfiles/managed-links.tsv
+unrelated_link="/home/dotfull/.local/bin/unrelated-keep"
+ln -sfn /bin/true "$unrelated_link"
+chown -h dotfull:dotfull "$stale_link" "$unrelated_link" 2>/dev/null || true
+keyring_mtime_before="$(stat -c %Y /etc/apt/keyrings/mise-archive-keyring.asc)"
+source_mtime_before="$(stat -c %Y /etc/apt/sources.list.d/mise.list)"
+six_snapshot dotfull /home/dotfull > "$evidence/six-before-full-second.tsv"
+run_user_log dotfull /home/dotfull full-second bash -c \
+	'cd /home/dotfull/dotfiles && bash ./new.bash --gui'
+[[ -L /home/dotfull/.zshrc ]] || fail "second full run did not restore .zshrc link"
+full_backup="$(find /home/dotfull/.local/state/dotfiles -path '*/originals/home/dotfull/.zshrc' -type f | head -1 || true)"
+[[ -n "$full_backup" && "$(cat "$full_backup")" == "full drift" ]] || fail "full drift backup missing"
+[[ ! -L "$stale_link" && ! -e "$stale_link" ]] || fail "stale repo-owned symlink was not pruned"
+[[ -L "$unrelated_link" ]] || fail "unrelated symlink was removed"
+six_snapshot dotfull /home/dotfull > "$evidence/six-after-full-second.tsv"
+diff -u "$evidence/six-before-full-second.tsv" "$evidence/six-after-full-second.tsv" || fail "second full setup changed or reinstalled managed binaries"
+assert_eq "$(stat -c %Y /etc/apt/keyrings/mise-archive-keyring.asc)" "$keyring_mtime_before" "Mise keyring rewritten on repeat setup"
+assert_eq "$(stat -c %Y /etc/apt/sources.list.d/mise.list)" "$source_mtime_before" "Mise APT source rewritten on repeat setup"
+grep -q 'already installed' "$evidence/full-second.log" || fail "second full setup did not report already-installed tools"
+if grep -q 'installed 1 tool\|installed 2 tools\|Upgraded' "$evidence/full-second.log"; then
+	fail "second full setup unexpectedly installed or upgraded a managed tool"
+fi
+
+section "Running deterministic tests and CI-equivalent checks in guest"
+python3 -m venv /tmp/dotfiles-ruff-venv
+/tmp/dotfiles-ruff-venv/bin/pip install --quiet ruff==0.16.8
+cd "$staging"
+python3 -m unittest discover -s tests -v > "$evidence/unit-tests.log" 2>&1 || {
+	tail -100 "$evidence/unit-tests.log" >&2
+	fail "unit tests failed in guest"
+}
+shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update \
+	bin/dotfiles-rustup-update bin/dotfiles-rust-update bin/dotfiles-ai-build bin/rustup-report \
+	> "$evidence/shellcheck.log" 2>&1 || {
+	cat "$evidence/shellcheck.log" >&2
+	fail "shellcheck failed in guest"
+}
+/tmp/dotfiles-ruff-venv/bin/ruff check tests > "$evidence/ruff.log" 2>&1 || {
+	cat "$evidence/ruff.log" >&2
+	fail "ruff failed in guest"
+}
+bash -n new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update \
+	bin/dotfiles-rustup-update bin/dotfiles-rust-update
+zsh -n .zshenv .zprofile .zshrc
+
+section "Guest live test summary"
+printf 'Ubuntu %s %s %s\n' "$VERSION_ID" "$(uname -m)" "$(dpkg --print-architecture)"
+printf 'Minimal profile: passed twice without Mise\n'
+printf 'Full profile: passed twice with Mise %s\n' "$(user_out dotfull /home/dotfull /usr/bin/mise --version | awk '{print $1}')"
+printf 'Managed tool paths and architecture:\n'
+cat "$evidence/full-tools-paths.log"
+printf 'Managed tool versions:\n'
+cat "$evidence/full-tools-versions.log"
+printf 'Update timings:\n'
+cat "$evidence/update-timings.log"
+printf 'Fixture upgrade log:\n'
+cat "$evidence/fixture-upgrade.log"
+printf 'Exclusions:\n'
+cat "$evidence/exclusions.log"
+printf 'Evidence directory inside guest: %s\n' "$evidence"
+printf 'ALL UBUNTU ARM64 LIVE CHECKS PASSED\n'

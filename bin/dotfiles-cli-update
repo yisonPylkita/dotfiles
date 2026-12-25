@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+	printf 'Usage: %s [--dry-run]\n' "$0" >&2
+}
+
+dry_run=false
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--dry-run|-n)
+			dry_run=true
+			shift
+			;;
+		--help|-h)
+			printf 'Usage: %s [--dry-run]\n' "$0"
+			exit 0
+			;;
+		*)
+			usage
+			exit 2
+			;;
+	esac
+done
+
+: "${HOME:?HOME must be set}"
+
+resolve_script_dir() {
+	local source="${BASH_SOURCE[0]}"
+	local directory
+	while [[ -L "$source" ]]; do
+		directory="$(cd -P "$(dirname "$source")" && pwd)"
+		source="$(readlink "$source")"
+		case "$source" in
+			/*) ;;
+			*) source="$directory/$source" ;;
+		esac
+	done
+	cd -P "$(dirname "$source")" && pwd
+}
+
+normalize_abs() {
+	local value="${1:-}"
+	local fallback="$2"
+	if [[ -n "$value" && "$value" == /* ]]; then
+		while [[ "$value" == */ && "$value" != "/" ]]; do
+			value="${value%/}"
+		done
+		printf '%s\n' "$value"
+	else
+		printf '%s\n' "$fallback"
+	fi
+}
+
+version_ge() {
+	local have="$1"
+	local want="$2"
+	local h1 h2 h3 w1 w2 w3
+	IFS=. read -r h1 h2 h3 <<< "$have"
+	IFS=. read -r w1 w2 w3 <<< "$want"
+	h1=$((10#${h1:-0}))
+	h2=$((10#${h2:-0}))
+	h3=$((10#${h3:-0}))
+	w1=$((10#${w1:-0}))
+	w2=$((10#${w2:-0}))
+	w3=$((10#${w3:-0}))
+	if ((h1 != w1)); then
+		((h1 > w1))
+		return
+	fi
+	if ((h2 != w2)); then
+		((h2 > w2))
+		return
+	fi
+	((h3 >= w3))
+}
+
+MISE_MIN_VERSION="2026.12.0"
+
+find_mise() {
+	local candidate="${DOTFILES_MISE_BIN:-}"
+	if [[ -n "$candidate" ]]; then
+		if [[ -x "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+		return 1
+	fi
+	candidate="$(command -v mise 2>/dev/null || true)"
+	if [[ -n "$candidate" && -x "$candidate" ]]; then
+		printf '%s\n' "$candidate"
+		return 0
+	fi
+	for candidate in \
+		/opt/homebrew/bin/mise \
+		/usr/local/bin/mise \
+		/home/linuxbrew/.linuxbrew/bin/mise \
+		/usr/bin/mise \
+		"$HOME/.local/bin/mise" \
+		"$HOME/.cargo/bin/mise"; do
+		if [[ -x "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+if ! command -v jq >/dev/null 2>&1; then
+	printf 'Error: jq is required to update Mise-managed CLI tools.\n' >&2
+	exit 1
+fi
+
+repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
+tracked_config="$repo_dir/.config/mise/conf.d/00-dotfiles.toml"
+if [[ ! -f "$tracked_config" ]]; then
+	printf 'Error: tracked Mise configuration is missing: %s\n' "$tracked_config" >&2
+	exit 1
+fi
+
+xdg_config_home="$(normalize_abs "${XDG_CONFIG_HOME:-}" "$HOME/.config")"
+xdg_data_home="$(normalize_abs "${XDG_DATA_HOME:-}" "$HOME/.local/share")"
+xdg_cache_home="$(normalize_abs "${XDG_CACHE_HOME:-}" "$HOME/.cache")"
+xdg_state_home="$(normalize_abs "${XDG_STATE_HOME:-}" "$HOME/.local/state")"
+export XDG_CONFIG_HOME="$xdg_config_home"
+export XDG_DATA_HOME="$xdg_data_home"
+export XDG_CACHE_HOME="$xdg_cache_home"
+export XDG_STATE_HOME="$xdg_state_home"
+
+if [[ -n "${MISE_CONFIG_DIR:-}" ]]; then
+	if [[ "$MISE_CONFIG_DIR" == /* ]]; then
+		mise_config_dir="$MISE_CONFIG_DIR"
+	else
+		mise_config_dir="$xdg_config_home/mise"
+		export MISE_CONFIG_DIR="$mise_config_dir"
+	fi
+else
+	mise_config_dir="$xdg_config_home/mise"
+fi
+mise_config_file="$mise_config_dir/conf.d/00-dotfiles.toml"
+
+if [[ ! -e "$mise_config_file" ]]; then
+	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$mise_config_file" >&2
+	exit 1
+fi
+
+mise_bin="$(find_mise || true)"
+if [[ -z "$mise_bin" ]]; then
+	printf 'Error: mise is not installed. Run setup --gui on a full profile or install Mise first.\n' >&2
+	exit 1
+fi
+
+version_output="$("$mise_bin" --version 2>/dev/null || true)"
+mise_version="${version_output%% *}"
+mise_version="${mise_version#v}"
+if [[ ! "$mise_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! version_ge "$mise_version" "$MISE_MIN_VERSION"; then
+	printf 'Error: incompatible mise at %s (version %s); require >= %s.\n' "$mise_bin" "${mise_version:-unknown}" "$MISE_MIN_VERSION" >&2
+	exit 1
+fi
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-update.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+
+ls_status=0
+ls_json="$("$mise_bin" -C "$scratch" ls --global --json)" || ls_status=$?
+if ((ls_status != 0)); then
+	printf 'Error: could not read global Mise tool state with %s (exit %s).\n' "$mise_bin" "$ls_status" >&2
+	exit "$ls_status"
+fi
+
+managed_tools="$(printf '%s\n' "$ls_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
+	to_entries[]
+	| select(([.value[]? | .source.path? // ""] | any(.[]; . == $target or . == $source)))
+	| .key
+')"
+
+if [[ -z "$managed_tools" ]]; then
+	printf 'Error: no dotfiles-managed tools found in %s. Run setup-config.sh --gui first.\n' "$mise_config_file" >&2
+	exit 1
+fi
+
+set -- -C "$scratch" upgrade --global
+if [[ "$dry_run" == true ]]; then
+	set -- "$@" --dry-run
+fi
+while IFS= read -r tool; do
+	[[ -n "$tool" ]] || continue
+	set -- "$@" "$tool"
+done <<< "$managed_tools"
+
+update_status=0
+"$mise_bin" "$@" || update_status=$?
+exit "$update_status"

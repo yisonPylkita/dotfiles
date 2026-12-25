@@ -25,6 +25,6 @@ jobs:
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Shell lint
-        run: shellcheck -x new.bash setup-config.sh bin/dotfiles-rust-update bin/dotfiles-ai-build bin/rustup-report
+        run: shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-rustup-update bin/dotfiles-rust-update bin/dotfiles-ai-build bin/rustup-report tests/run-ubuntu-arm64-lima.sh tests/ubuntu-arm64-live.sh
       - name: Python lint
-        run: ruff check bin/cargo-binstall-latest tests
+        run: ruff check tests

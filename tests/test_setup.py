@@ -55,12 +55,15 @@ class SetupConfigTests(unittest.TestCase):
             self.home / ".local/bin/zellij-fork": ROOT / "bin/zellij-fork",
             self.home / ".config/nvim/init.vim": ROOT / "nvim/init.vim",
             self.home / ".vimrc": ROOT / "nvim/init.vim",
-            self.home / ".local/bin/cargo-binstall-latest": ROOT / "bin/cargo-binstall-latest",
+            self.home / ".config/mise/conf.d/00-dotfiles.toml": (
+                ROOT / ".config/mise/conf.d/00-dotfiles.toml"
+            ),
+            self.home / ".local/bin/dotfiles-cli-install": ROOT / "bin/dotfiles-cli-install",
+            self.home / ".local/bin/dotfiles-cli-update": ROOT / "bin/dotfiles-cli-update",
+            self.home / ".local/bin/dotfiles-rustup-update": ROOT / "bin/dotfiles-rustup-update",
+            self.home / ".local/bin/dotfiles-rust-update": ROOT / "bin/dotfiles-rust-update",
         }
         links[self.home / ".local/bin/rustup-report"] = ROOT / "bin/rustup-report"
-        rust_update = ROOT / "bin/dotfiles-rust-update"
-        if rust_update.exists():
-            links[self.home / ".local/bin/dotfiles-rust-update"] = rust_update
         links[self.home / ".local/bin/dotfiles-ai-build"] = ROOT / "bin/dotfiles-ai-build"
         generated = self.home.resolve() / ".config/ai/AGENTS.md"
         links[self.home / ".claude/CLAUDE.md"] = generated
@@ -129,25 +132,55 @@ class SetupConfigTests(unittest.TestCase):
         self.assertFalse((self.home / ".pi").exists())
         self.assertFalse((self.home / ".config/cd4a").exists())
         self.assertFalse((self.home / ".config/opencode").exists())
+        self.assertFalse((self.home / ".config/mise").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-cli-update").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-cli-install").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-rustup-update").exists())
+        self.assertFalse((self.home / ".local/bin/dotfiles-rust-update").exists())
 
     def test_stale_managed_links_are_pruned(self):
         stale = self.home / ".config/removed-shell/config"
         stale.parent.mkdir(parents=True)
         stale.symlink_to(ROOT / ".config/removed-shell/config")
+        old_binstall = self.home / ".local/bin/cargo-binstall-latest"
+        old_binstall.parent.mkdir(parents=True)
+        old_binstall.symlink_to(ROOT / "bin/cargo-binstall-latest")
         unrelated = self.home / ".config/ai/custom-link"
         unrelated.parent.mkdir(parents=True)
         unrelated.symlink_to(ROOT / ".zshenv")
         manifest = self.home / ".local/state/dotfiles/managed-links.tsv"
         manifest.parent.mkdir(parents=True)
-        manifest.write_text(f"{stale}\n")
+        manifest.write_text(f"{stale}\n{old_binstall}\n")
 
         self.run_helper()
 
         self.assertFalse(stale.is_symlink())
+        self.assertFalse(old_binstall.is_symlink())
         self.assertTrue(unrelated.is_symlink())
         current = manifest.read_text().splitlines()
         self.assertNotIn(str(stale.resolve()), current)
         self.assertIn(str(self.home.resolve() / ".zshrc"), current)
+
+    def test_absolute_mise_config_dir_is_respected(self):
+        mise_config = self.root / "mise config"
+        result = self.run_helper(
+            "--gui",
+            env={"MISE_CONFIG_DIR": str(mise_config)},
+        )
+        self.assertNotIn("Backups stored under", result.stdout)
+        link = mise_config / "conf.d/00-dotfiles.toml"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(
+            os.readlink(link),
+            str(ROOT / ".config/mise/conf.d/00-dotfiles.toml"),
+        )
+        self.assertFalse((self.home / ".config/mise").exists())
+
+    def test_relative_mise_config_dir_falls_back_to_xdg_config(self):
+        self.run_helper("--gui", env={"MISE_CONFIG_DIR": "relative/path"})
+        link = self.home / ".config/mise/conf.d/00-dotfiles.toml"
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((self.root / "relative").exists())
 
     def test_backup_preserves_bytes_links_and_private_overrides(self):
         config_home = self.home / "config directory"

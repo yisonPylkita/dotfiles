@@ -1,0 +1,229 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(shutil.which("zsh"), "zsh is unavailable")
+class ZshWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.zsh = shutil.which("zsh")
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.zdotdir = self.root / "zdot"
+        self.zdotdir.mkdir()
+        (self.zdotdir / ".zshrc").symlink_to(ROOT / ".zshrc")
+        self.stub_dir = self.root / "stubs"
+        self.stub_dir.mkdir()
+        self.sysbin = self.root / "sysbin"
+        self.sysbin.mkdir()
+        for name in (
+            "sh", "bash", "env", "cat", "grep", "sed", "awk", "sort", "uniq",
+            "wc", "head", "tail", "ls", "rm", "cp", "mv", "mkdir", "rmdir",
+            "chmod", "readlink", "stat", "date", "find", "dirname", "basename",
+            "tr", "cut", "id", "uname", "git", "vi", "vim", "nvim", "less",
+            "stty", "tput", "locale", "ps",
+        ):
+            source = shutil.which(name)
+            if source:
+                (self.sysbin / name).symlink_to(os.path.realpath(source))
+        self.log = self.root / "order.log"
+        self.base_path = os.pathsep.join([str(self.stub_dir), str(self.sysbin)])
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_stub(self, directory, name, body):
+        path = Path(directory) / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+        return path
+
+    def run_zsh(self, command, env=None):
+        environment = {
+            "HOME": str(self.home),
+            "ZDOTDIR": str(self.zdotdir),
+            "PATH": self.base_path,
+            "ORDER_LOG": str(self.log),
+            "TERM": "dumb",
+        }
+        if env:
+            environment.update(env)
+        return subprocess.run(
+            [self.zsh, "-d", "-i", "-c", command],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+
+    def test_update_functions_call_helpers_and_propagate_statuses(self):
+        self.write_stub(
+            self.stub_dir,
+            "dotfiles-rustup-update",
+            'printf "rustup\\n" >> "$ORDER_LOG"\nexit "${RUST_HELPER_EXIT:-0}"',
+        )
+        self.write_stub(
+            self.stub_dir,
+            "dotfiles-cli-update",
+            'printf "cli %s\\n" "$*" >> "$ORDER_LOG"\nexit "${CLI_HELPER_EXIT:-0}"',
+        )
+        self.write_stub(
+            self.stub_dir,
+            "rustup-report",
+            'printf "report\\n" >> "$ORDER_LOG"',
+        )
+        result = self.run_zsh(
+            "update_rust; r1=$?; update_tools --dry-run; r2=$?; update_rust_tools; r3=$?; "
+            'print -r -- "$r1 $r2 $r3"'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "0 0 0")
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            ["rustup", "cli --dry-run", "cli "],
+        )
+        self.log.unlink()
+        result = self.run_zsh(
+            "update_rust; print -r -- $?; update_tools; print -r -- $?; update_rust_tools; print -r -- $?",
+            env={"RUST_HELPER_EXIT": "12", "CLI_HELPER_EXIT": "13"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        statuses = result.stdout.strip().splitlines()[-3:]
+        self.assertEqual(statuses, ["12", "13", "13"])
+        self.assertNotIn("report", self.log.read_text())
+
+    def test_minimal_profile_skips_unconfigured_developer_steps(self):
+        result = self.run_zsh(
+            "update_rust; a=$?; update_tools; b=$?; update_rust_tools; c=$?; "
+            'print -r -- "$a $b $c"; alias la; command -v mise || true'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.strip().splitlines()
+        self.assertEqual(lines[-2], "0 0 0")
+        self.assertEqual(lines[-1], "la='ls -la'")
+
+    def test_sau_runs_os_rust_tools_in_order_and_returns_failures(self):
+        prefix = (
+            'update_system() { printf "system\\n" >> "$ORDER_LOG"; return "${SYSTEM_EXIT:-0}"; }\n'
+            'update_rust() { printf "rust\\n" >> "$ORDER_LOG"; return "${RUST_EXIT:-0}"; }\n'
+            'update_tools() { printf "tools\\n" >> "$ORDER_LOG"; return "${TOOLS_EXIT:-0}"; }\n'
+            'sau; rc=$?; print -r -- "status=$rc"\n'
+        )
+        scenarios = [
+            ({}, ["system", "rust", "tools"], "status=0"),
+            ({"SYSTEM_EXIT": "3"}, ["system"], "status=3"),
+            ({"RUST_EXIT": "4"}, ["system", "rust"], "status=4"),
+            ({"TOOLS_EXIT": "5"}, ["system", "rust", "tools"], "status=5"),
+        ]
+        for extra_env, expected_log, expected_status in scenarios:
+            with self.subTest(extra_env=extra_env):
+                self.log.unlink(missing_ok=True)
+                result = self.run_zsh(prefix, env=extra_env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.log.read_text().splitlines(), expected_log)
+                self.assertEqual(result.stdout.strip().splitlines()[-1], expected_status)
+
+    def test_full_profile_alias_and_starship_initialization(self):
+        self.write_stub(self.stub_dir, "lsd", "exit 0")
+        self.write_stub(
+            self.stub_dir,
+            "starship",
+            'printf "starship %s\\n" "$*" >> "$ORDER_LOG"',
+        )
+        result = self.run_zsh("alias la")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("la='lsd -la'", result.stdout)
+        self.assertIn("starship init zsh", self.log.read_text())
+
+    def test_starship_shim_alone_does_not_run_at_startup(self):
+        shims = self.home / ".local/share/mise/shims"
+        shims.mkdir(parents=True)
+        self.write_stub(
+            shims,
+            "starship",
+            'printf "starship %s\\n" "$*" >> "$ORDER_LOG"',
+        )
+        env = {
+            "PATH": os.pathsep.join(
+                [str(shims), str(self.stub_dir), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            )
+        }
+        result = self.run_zsh("alias la", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_zshenv_prioritizes_mise_shims_and_respects_xdg_data_home(self):
+        data_home = self.root / "xdg data"
+        shims = data_home / "mise/shims"
+        shims.mkdir(parents=True)
+        self.write_stub(self.stub_dir, "mise", "exit 0")
+        old_bin = self.root / "old-cargo"
+        old_bin.mkdir()
+        command = (
+            f"source '{ROOT / '.zshenv'}'; "
+            "print -rl -- $path"
+        )
+        env = {
+            "HOME": str(self.home),
+            "PATH": os.pathsep.join(
+                [str(old_bin), str(self.stub_dir), str(self.sysbin)]
+            ),
+            "XDG_DATA_HOME": str(data_home),
+        }
+        result = subprocess.run(
+            [self.zsh, "-f", "-c", command],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path_entries = result.stdout.strip().splitlines()
+        self.assertEqual(path_entries[0], str(shims))
+        self.assertLess(path_entries.index(str(shims)), path_entries.index(str(old_bin)))
+        env["XDG_DATA_HOME"] = "relative/data"
+        fallback_shims = self.home / ".local/share/mise/shims"
+        fallback_shims.mkdir(parents=True)
+        result = subprocess.run(
+            [self.zsh, "-f", "-c", command],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[0], str(fallback_shims))
+        env["PATH"] = os.pathsep.join([str(old_bin), str(self.sysbin)])
+        result = subprocess.run(
+            [self.zsh, "-f", "-c", command],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(str(fallback_shims), result.stdout.splitlines())
+
+    def test_static_shell_workflow_constraints(self):
+        zshrc = (ROOT / ".zshrc").read_text()
+        new_bash = (ROOT / "new.bash").read_text()
+        self.assertEqual(zshrc.count("mise activate zsh"), 1)
+        self.assertNotIn("rustup-report", zshrc)
+        self.assertNotIn("rustup-report", new_bash)
+        self.assertIn("update_rust_tools()", zshrc)
+
+
+if __name__ == "__main__":
+    unittest.main()

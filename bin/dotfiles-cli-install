@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+	printf 'Usage: %s\n' "$0" >&2
+	exit 2
+fi
+case "${1:-}" in
+	'' ) ;;
+	--help|-h)
+		printf 'Usage: %s\n' "$0"
+		exit 0
+		;;
+	*)
+		printf 'Usage: %s\n' "$0" >&2
+		exit 2
+		;;
+esac
+
+: "${HOME:?HOME must be set}"
+
+resolve_script_dir() {
+	local source="${BASH_SOURCE[0]}"
+	local directory
+	while [[ -L "$source" ]]; do
+		directory="$(cd -P "$(dirname "$source")" && pwd)"
+		source="$(readlink "$source")"
+		case "$source" in
+			/*) ;;
+			*) source="$directory/$source" ;;
+		esac
+	done
+	cd -P "$(dirname "$source")" && pwd
+}
+
+normalize_abs() {
+	local value="${1:-}"
+	local fallback="$2"
+	if [[ -n "$value" && "$value" == /* ]]; then
+		while [[ "$value" == */ && "$value" != "/" ]]; do
+			value="${value%/}"
+		done
+		printf '%s\n' "$value"
+	else
+		printf '%s\n' "$fallback"
+	fi
+}
+
+version_ge() {
+	local have="$1"
+	local want="$2"
+	local h1 h2 h3 w1 w2 w3
+	IFS=. read -r h1 h2 h3 <<< "$have"
+	IFS=. read -r w1 w2 w3 <<< "$want"
+	h1=$((10#${h1:-0}))
+	h2=$((10#${h2:-0}))
+	h3=$((10#${h3:-0}))
+	w1=$((10#${w1:-0}))
+	w2=$((10#${w2:-0}))
+	w3=$((10#${w3:-0}))
+	if ((h1 != w1)); then
+		((h1 > w1))
+		return
+	fi
+	if ((h2 != w2)); then
+		((h2 > w2))
+		return
+	fi
+	((h3 >= w3))
+}
+
+key_token() {
+	local key="${1##*:}"
+	printf '%s\n' "${key##*/}"
+}
+
+MISE_MIN_VERSION="2026.12.0"
+
+find_mise() {
+	local candidate="${DOTFILES_MISE_BIN:-}"
+	if [[ -n "$candidate" ]]; then
+		if [[ -x "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+		return 1
+	fi
+	candidate="$(command -v mise 2>/dev/null || true)"
+	if [[ -n "$candidate" && -x "$candidate" ]]; then
+		printf '%s\n' "$candidate"
+		return 0
+	fi
+	for candidate in \
+		/opt/homebrew/bin/mise \
+		/usr/local/bin/mise \
+		/home/linuxbrew/.linuxbrew/bin/mise \
+		/usr/bin/mise \
+		"$HOME/.local/bin/mise" \
+		"$HOME/.cargo/bin/mise"; do
+		if [[ -x "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+if ! command -v jq >/dev/null 2>&1; then
+	printf 'Error: jq is required to install Mise-managed CLI tools.\n' >&2
+	exit 1
+fi
+
+repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
+tracked_config="$repo_dir/.config/mise/conf.d/00-dotfiles.toml"
+if [[ ! -f "$tracked_config" ]]; then
+	printf 'Error: tracked Mise configuration is missing: %s\n' "$tracked_config" >&2
+	exit 1
+fi
+
+managed_keys="$(awk '
+	/^[[:space:]]*\[tools\][[:space:]]*$/ { in_tools=1; next }
+	/^[[:space:]]*\[/ { in_tools=0 }
+	in_tools && /^[[:space:]]*"/ {
+		line=$0
+		sub(/^[[:space:]]*"/, "", line)
+		sub(/".*/, "", line)
+		print line
+	}
+' "$tracked_config")"
+if [[ -z "$managed_keys" ]]; then
+	printf 'Error: no tool declarations found in %s.\n' "$tracked_config" >&2
+	exit 1
+fi
+
+xdg_config_home="$(normalize_abs "${XDG_CONFIG_HOME:-}" "$HOME/.config")"
+xdg_data_home="$(normalize_abs "${XDG_DATA_HOME:-}" "$HOME/.local/share")"
+xdg_cache_home="$(normalize_abs "${XDG_CACHE_HOME:-}" "$HOME/.cache")"
+xdg_state_home="$(normalize_abs "${XDG_STATE_HOME:-}" "$HOME/.local/state")"
+export XDG_CONFIG_HOME="$xdg_config_home"
+export XDG_DATA_HOME="$xdg_data_home"
+export XDG_CACHE_HOME="$xdg_cache_home"
+export XDG_STATE_HOME="$xdg_state_home"
+
+if [[ -n "${MISE_CONFIG_DIR:-}" ]]; then
+	if [[ "$MISE_CONFIG_DIR" == /* ]]; then
+		mise_config_dir="$MISE_CONFIG_DIR"
+	else
+		mise_config_dir="$xdg_config_home/mise"
+		export MISE_CONFIG_DIR="$mise_config_dir"
+	fi
+else
+	mise_config_dir="$xdg_config_home/mise"
+fi
+mise_config_file="$mise_config_dir/conf.d/00-dotfiles.toml"
+
+if [[ -n "${MISE_DATA_DIR:-}" ]]; then
+	if [[ "$MISE_DATA_DIR" == /* ]]; then
+		mise_data_dir="$MISE_DATA_DIR"
+	else
+		mise_data_dir="$xdg_data_home/mise"
+		export MISE_DATA_DIR="$mise_data_dir"
+	fi
+else
+	mise_data_dir="$xdg_data_home/mise"
+fi
+
+if [[ ! -e "$mise_config_file" ]]; then
+	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$mise_config_file" >&2
+	exit 1
+fi
+
+mise_bin="$(find_mise || true)"
+if [[ -z "$mise_bin" ]]; then
+	printf 'Error: mise is not installed. Run setup --gui on a full profile or install Mise first.\n' >&2
+	exit 1
+fi
+
+version_output="$("$mise_bin" --version 2>/dev/null || true)"
+mise_version="${version_output%% *}"
+mise_version="${mise_version#v}"
+if [[ ! "$mise_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! version_ge "$mise_version" "$MISE_MIN_VERSION"; then
+	printf 'Error: incompatible mise at %s (version %s); require >= %s.\n' "$mise_bin" "${mise_version:-unknown}" "$MISE_MIN_VERSION" >&2
+	exit 1
+fi
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-install.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+
+ls_global_json() {
+	local status=0
+	local output
+	output="$("$mise_bin" -C "$scratch" ls --global --json)" || status=$?
+	if ((status != 0)); then
+		return "$status"
+	fi
+	printf '%s\n' "$output"
+}
+
+ls_status=0
+ls_json="$(ls_global_json)" || ls_status=$?
+if ((ls_status != 0)); then
+	printf 'Error: could not read global Mise tool state with %s (exit %s).\n' "$mise_bin" "$ls_status" >&2
+	exit "$ls_status"
+fi
+
+entries="$(printf '%s\n' "$ls_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
+	to_entries[]
+	| .key as $key
+	| (([.value[]? | .source.path? // ""] | unique)) as $paths
+	| [
+			(if ([.value[]? | .source.path? // ""] | any(.[]; . == $target or . == $source)) then "managed" else "other" end),
+			$key,
+			($paths | join(";"))
+		] | @tsv
+')"
+
+managed_effective=""
+has_managed=false
+while IFS=$'\t' read -r kind key paths; do
+	[[ -n "$kind" ]] || continue
+	if [[ "$kind" == managed ]]; then
+		has_managed=true
+		managed_effective="${managed_effective}${key}"$'\n'
+		continue
+	fi
+	same_key=false
+	while IFS= read -r managed_key; do
+		[[ -n "$managed_key" ]] || continue
+		if [[ "$key" == "$managed_key" ]]; then
+			same_key=true
+			break
+		fi
+	done <<< "$managed_keys"
+	if [[ "$same_key" == true ]]; then
+		printf 'Warning: user Mise definition for %s in %s takes precedence over the dotfiles fragment; leaving it unchanged.\n' "$key" "$paths" >&2
+		continue
+	fi
+	other_token="$(key_token "$key")"
+	conflict_key=''
+	while IFS= read -r managed_key; do
+		[[ -n "$managed_key" ]] || continue
+		if [[ "$(key_token "$managed_key")" == "$other_token" ]]; then
+			conflict_key="$managed_key"
+			break
+		fi
+	done <<< "$managed_keys"
+	if [[ -n "$conflict_key" ]]; then
+		printf 'Error: conflicting existing global Mise tool definition %s in %s overlaps dotfiles-managed %s.\n' "$key" "$paths" "$conflict_key" >&2
+		printf 'Refusing to install duplicate tools. Remove or align the existing definition, then rerun setup.\n' >&2
+		exit 1
+	fi
+done <<< "$entries"
+
+if [[ "$has_managed" != true || -z "$managed_effective" ]]; then
+	printf 'Error: no dotfiles-managed tools are active from %s. Check for overriding user configuration.\n' "$mise_config_file" >&2
+	exit 1
+fi
+
+set -- -C "$scratch" install
+while IFS= read -r tool; do
+	[[ -n "$tool" ]] || continue
+	set -- "$@" "$tool"
+done <<< "$managed_effective"
+
+install_status=0
+"$mise_bin" "$@" || install_status=$?
+if ((install_status != 0)); then
+	missing_list=''
+	missing_status=0
+	missing_json="$(ls_global_json)" || missing_status=$?
+	if ((missing_status == 0)) && [[ -n "$missing_json" ]]; then
+		missing_list="$(printf '%s\n' "$missing_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
+			to_entries[]
+			| select([.value[]? | select((.installed? // false) == false and ((.source.path? // "") == $target or (.source.path? // "") == $source))] | length > 0)
+			| .key
+		' 2>/dev/null || true)"
+	fi
+	{
+		printf 'Error: Mise failed to install dotfiles-managed CLI tools (exit %s).\n' "$install_status"
+		printf 'Existing working installations were left untouched.\n'
+		if [[ -n "$missing_list" ]]; then
+			printf 'Missing tools:\n%s\n' "$missing_list"
+		fi
+		printf 'If an upstream release asset is temporarily missing, pin a known working version in .config/mise/conf.d/00-dotfiles.toml and rerun setup or dotfiles-cli-install.\n'
+	} >&2
+	exit "$install_status"
+fi
+
+post_status=0
+post_json="$(ls_global_json)" || post_status=$?
+if ((post_status != 0)); then
+	printf 'Error: could not verify global Mise tool state after install (exit %s).\n' "$post_status" >&2
+	exit "$post_status"
+fi
+
+installed_entries="$(printf '%s\n' "$post_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
+	to_entries[]
+	| .key as $key
+	| .value[]?
+	| select((.installed? // false) == true)
+	| select((.source.path? // "") == $target or (.source.path? // "") == $source)
+	| [$key, (.version // ""), (.install_path // "")] | @tsv
+')"
+
+while IFS=$'\t' read -r tool version install_path; do
+	[[ -n "$tool" ]] || continue
+	[[ -n "$install_path" ]] || continue
+	has_binary=false
+	if [[ -d "$install_path" ]] && [[ -n "$(find "$install_path" -type f -perm -100 -print -quit 2>/dev/null)" ]]; then
+		has_binary=true
+	fi
+	if [[ "$has_binary" == true ]]; then
+		continue
+	fi
+	printf 'Repairing incomplete Mise installation: %s@%s\n' "$tool" "$version" >&2
+	uninstall_status=0
+	"$mise_bin" -C "$scratch" uninstall --yes "$tool@$version" || uninstall_status=$?
+	if ((uninstall_status != 0)); then
+		printf 'Error: failed to remove incomplete Mise installation %s@%s (exit %s).\n' "$tool" "$version" "$uninstall_status" >&2
+		exit "$uninstall_status"
+	fi
+	repair_status=0
+	"$mise_bin" -C "$scratch" install "$tool" || repair_status=$?
+	if ((repair_status != 0)); then
+		printf 'Error: failed to repair Mise installation %s (exit %s).\n' "$tool" "$repair_status" >&2
+		exit "$repair_status"
+	fi
+done <<< "$installed_entries"
+
+reshim_status=0
+"$mise_bin" -C "$scratch" reshim || reshim_status=$?
+if ((reshim_status != 0)); then
+	printf 'Error: failed to rebuild Mise shims (exit %s).\n' "$reshim_status" >&2
+	exit "$reshim_status"
+fi
+
+seen_binaries=" "
+sweep_status=0
+sweep_json="$(ls_global_json)" || sweep_status=$?
+if ((sweep_status == 0)) && [[ -n "$sweep_json" ]]; then
+	installed_entries="$(printf '%s\n' "$sweep_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
+		to_entries[]
+		| .key as $key
+		| .value[]?
+		| select((.installed? // false) == true)
+		| select((.source.path? // "") == $target or (.source.path? // "") == $source)
+		| (.install_path // "")
+	')"
+	seen_paths="$scratch/duplicate-paths.seen"
+	: > "$seen_paths"
+	while IFS= read -r install_path; do
+		[[ -n "$install_path" && -d "$install_path" ]] || continue
+		while IFS= read -r bin_path; do
+			[[ -n "$bin_path" ]] || continue
+			bin_name="${bin_path##*/}"
+			case "$seen_binaries" in
+				*" $bin_name "*) continue ;;
+			esac
+			seen_binaries="${seen_binaries}${bin_name} "
+			old_ifs="$IFS"
+			IFS=:
+			set -f
+			for dir in ${PATH:-}; do
+				[[ -n "$dir" ]] || continue
+				candidate="${dir%/}/$bin_name"
+				case "$candidate" in
+					"$mise_data_dir"|"$mise_data_dir"/*) continue ;;
+				esac
+				if [[ -x "$candidate" && ! -d "$candidate" ]]; then
+					if grep -Fqx -e "$candidate" "$seen_paths"; then
+						continue
+					fi
+					printf '%s\n' "$candidate" >> "$seen_paths"
+					printf 'Warning: duplicate %s found at %s; Mise remains selected. Old copies were left untouched; remove duplicates manually after verifying Mise (see README).\n' "$bin_name" "$candidate" >&2
+				fi
+			done
+			set +f
+			IFS="$old_ifs"
+		done <<< "$(find "$install_path" -type f -perm -100 2>/dev/null || true)"
+	done <<< "$installed_entries"
+fi
+
+exit 0
