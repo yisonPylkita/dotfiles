@@ -333,7 +333,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	if [[ "$GUI_SETUP" == true ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
-			neovim fzf git-lfs python node fnm direnv uv mpv duti
+			neovim fzf git-lfs python node fnm direnv uv mpv
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
 		echo "${BLUE}Ensuring Mise${RESTORE}"
@@ -517,8 +517,32 @@ install_nerd_font() {
 
 install_mpv_defaults() {
 	local app="$HOME/Applications/mpv.app"
-	local mpv_bin bundle_id ext
+	local plist="$HOME/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+	local mpv_bin document_types handlers
 	local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+	local extensions='["mp4","mkv","avi","mov","webm","m4v","flv","wmv","mpeg","mpg","m2ts","3gp","ogv","vob","asf","divx"]'
+	local utis='[
+		"public.mpeg-4",
+		"local.dotfiles.mkv",
+		"public.avi",
+		"com.apple.quicktime-movie",
+		"org.webmproject.webm",
+		"com.apple.m4v-video",
+		"com.adobe.flash.video",
+		"com.microsoft.windows-media-wmv",
+		"public.mpeg",
+		"public.avchd-mpeg-2-transport-stream",
+		"public.3gpp",
+		"org.xiph.ogv",
+		"local.dotfiles.vob",
+		"com.microsoft.advanced-systems-format",
+		"local.dotfiles.divx"
+	]'
+	local imported='[
+		{"UTTypeIdentifier":"local.dotfiles.mkv","UTTypeDescription":"Matroska Video","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["mkv"],"public.mime-type":["video/x-matroska"]}},
+		{"UTTypeIdentifier":"local.dotfiles.vob","UTTypeDescription":"DVD Video Object","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["vob"],"public.mime-type":["video/dvd"]}},
+		{"UTTypeIdentifier":"local.dotfiles.divx","UTTypeDescription":"DivX Video","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["divx"],"public.mime-type":["video/divx"]}}
+	]'
 	mpv_bin="$("$BREW_BIN" --prefix)/bin/mpv"
 	mkdir -p "$HOME/Applications"
 	osacompile -o "$app" <<APPLESCRIPT
@@ -534,13 +558,21 @@ on open selectedFiles
     do shell script "$mpv_bin --player-operation-mode=pseudo-gui --" & args & " </dev/null >/dev/null 2>&1 &"
 end open
 APPLESCRIPT
+	document_types="$(jq -n --argjson extensions "$extensions" --argjson utis "$utis" '[{CFBundleTypeName: "Video", CFBundleTypeRole: "Viewer", LSHandlerRank: "Default", CFBundleTypeExtensions: $extensions, LSItemContentTypes: $utis}]')"
 	/usr/bin/plutil -replace CFBundleIdentifier -string local.dotfiles.mpv "$app/Contents/Info.plist"
+	/usr/bin/plutil -replace CFBundleDocumentTypes -json "$document_types" "$app/Contents/Info.plist"
+	/usr/bin/plutil -replace UTImportedTypeDeclarations -json "$imported" "$app/Contents/Info.plist"
 	/usr/bin/codesign --force --deep --sign - "$app"
 	"$lsregister" -f "$app"
-	bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
-	for ext in mp4 mkv avi mov webm m4v flv wmv mpeg mpg m2ts 3gp ogv vob asf divx; do
-		duti -s "$bundle_id" ".$ext" all || printf 'Warning: failed to associate .%s\n' "$ext" >&2
-	done
+	mkdir -p "${plist%/*}"
+	if ! /usr/libexec/PlistBuddy -c 'Print :LSHandlers' "$plist" >/dev/null 2>&1; then
+		/usr/libexec/PlistBuddy -c 'Add :LSHandlers array' "$plist"
+	fi
+	handlers="$(/usr/bin/plutil -extract LSHandlers json -o - "$plist" | jq --arg app local.dotfiles.mpv --argjson utis "$utis" --argjson now "$(( $(date +%s) - 978307200 ))" 'map(select(.LSHandlerContentType as $t | ($utis | index($t)) | not)) + [$utis[] | {LSHandlerContentType: ., LSHandlerRoleAll: $app, LSHandlerPreferredVersions: {LSHandlerRoleAll: "-"}, LSHandlerModificationDate: $now}]')"
+	killall -u "$(id -un)" lsd 2>/dev/null || true
+	sleep 1
+	/usr/bin/plutil -replace LSHandlers -json "$handlers" "$plist"
+	killall -u "$(id -un)" lsd 2>/dev/null || true
 }
 
 if [[ "$GUI_SETUP" == true ]]; then
