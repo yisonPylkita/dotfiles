@@ -3,10 +3,6 @@
 
 # Skip all this for non-interactive shells
 [[ -o interactive ]] || return
-_dotfiles_loaded_source="${(%):-%x}"
-if [[ "$_dotfiles_loaded_source" != /* ]]; then
-	_dotfiles_loaded_source="$(pwd -P)/$_dotfiles_loaded_source"
-fi
 typeset -U path PATH
 
 # Node version manager; the system Node remains the default.
@@ -39,20 +35,7 @@ export PATH="$PATH:$GOPATH/bin"
 
 path=("$HOME/.cargo/bin" "$HOME/.local/bin" $path)
 
-mise_data_dir="${MISE_DATA_DIR:-}"
-if [[ -n "$mise_data_dir" && "$mise_data_dir" != /* ]]; then
-	mise_data_dir=''
-fi
-if [[ -z "$mise_data_dir" ]]; then
-	mise_data_xdg="${XDG_DATA_HOME:-$HOME/.local/share}"
-	if [[ "$mise_data_xdg" != /* ]]; then
-		mise_data_xdg="$HOME/.local/share"
-	fi
-	while [[ "$mise_data_xdg" == */ && "$mise_data_xdg" != "/" ]]; do
-		mise_data_xdg="${mise_data_xdg%/}"
-	done
-	mise_data_dir="$mise_data_xdg/mise"
-fi
+mise_data_dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 mise_shims_dir="$mise_data_dir/shims"
 if command -v mise >/dev/null 2>&1; then
 	eval "$(mise activate zsh)"
@@ -63,7 +46,7 @@ starship_path="$(command -v starship 2>/dev/null || true)"
 if [[ -n "$starship_path" && "$starship_path" != "$mise_shims_dir/starship" ]]; then
 	eval "$(starship init zsh)"
 fi
-unset mise_data_dir mise_data_xdg mise_shims_dir starship_path
+unset mise_data_dir mise_shims_dir starship_path
 
 # ZSH history settings - Never expire history
 HISTFILE="$HOME/.zsh_history"
@@ -105,91 +88,12 @@ if [[ -z "${EDITOR:-}" ]]; then
 	export EDITOR="$(get_preferred_editor)"
 fi
 
-_dotfiles_manifest_has_helper() {
-	local manifest="$1"
-	local name="$2"
-	local bin_phys
-	grep -Fqx -- "$HOME/.local/bin/$name" "$manifest" 2>/dev/null && return 0
-	bin_phys="$(cd -P -- "$HOME/.local/bin" 2>/dev/null && pwd -P)" || return 1
-	[[ -n "$bin_phys" ]] || return 1
-	grep -Fqx -- "$bin_phys/$name" "$manifest" 2>/dev/null
-}
-
-_dotfiles_profile_mode() {
-	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-	local state_dir marker manifest marker_value
-	if [[ "$state_home" != /* ]]; then
-		state_home="$HOME/.local/state"
-	fi
-	state_dir="$state_home/dotfiles"
-	marker="$state_dir/profile"
-	if [[ -r "$marker" ]]; then
-		marker_value=''
-		IFS= read -r marker_value < "$marker" || true
-		case "$marker_value" in
-			full|minimal)
-				printf '%s\n' "$marker_value"
-				return 0
-				;;
-		esac
-	fi
-	manifest="$state_dir/managed-links.tsv"
-	if [[ -r "$manifest" ]]; then
-		if _dotfiles_manifest_has_helper "$manifest" dotfiles-cli-update || \
-			_dotfiles_manifest_has_helper "$manifest" dotfiles-rustup-update; then
-			printf 'full\n'
-			return 0
-		fi
-		printf 'minimal\n'
-		return 0
-	fi
-	printf 'minimal\n'
-}
-
-_dotfiles_owned_helper() {
-	local helper_path="$1"
-	local name="$2"
-	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-	local manifest loaded expected_source
-	if [[ "$state_home" != /* ]]; then
-		state_home="$HOME/.local/state"
-	fi
-	manifest="$state_home/dotfiles/managed-links.tsv"
-	[[ -L "$helper_path" && -f "$helper_path" && -x "$helper_path" ]] || return 1
-	loaded="${_dotfiles_loaded_source:-${(%):-%x}}"
-	expected_source="${loaded:A:h}/bin/$name"
-	[[ -f "$expected_source" && -x "$expected_source" ]] || return 1
-	[[ "$helper_path:A" == "$expected_source:A" ]] || return 1
-	if [[ -r "$manifest" ]]; then
-		_dotfiles_manifest_has_helper "$manifest" "$name" || return 1
-	fi
-	return 0
-}
-
-_dotfiles_run_update_helper() {
-	local name="$1"
-	shift
-	local mode helper
-	mode="$(_dotfiles_profile_mode)"
-	[[ "$mode" == full ]] || return 0
-	helper="$HOME/.local/bin/$name"
-	if ! _dotfiles_owned_helper "$helper" "$name"; then
-		printf 'Error: full dotfiles profile helper is missing, broken, or not executable, or not owned by the expected checkout: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
-		return 1
-	fi
-	"$helper" "$@"
-}
-
 update_rust() {
-	_dotfiles_run_update_helper dotfiles-rustup-update
+	"$HOME/.local/bin/dotfiles-rustup-update"
 }
 
 update_tools() {
-	_dotfiles_run_update_helper dotfiles-cli-update "$@"
-}
-
-update_rust_tools() {
-	update_tools "$@"
+	"$HOME/.local/bin/dotfiles-cli-update" "$@"
 }
 
 update_system() {

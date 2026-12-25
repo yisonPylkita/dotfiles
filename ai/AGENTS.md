@@ -2,7 +2,7 @@
 
 Shared by Claude Code and OpenCode. Generic rules live in
 `~/dotfiles/ai/AGENTS.md`; machine-specific rules live in
-`~/.config/ai/AGENTS.local.md`. `dotfiles-ai-build` combines them into
+`~/.config/ai/AGENTS.local.md`. `setup-config.sh --gui` combines them into
 `~/.config/ai/AGENTS.md`, which `~/.claude/CLAUDE.md` and
 `~/.config/opencode/AGENTS.md` link to. Edit the sources, not the generated
 file.
@@ -48,7 +48,7 @@ DevTools MCP server for web development, browser debugging, testing, and
 automation. That setup registers it for OpenCode and, when installed, Codex,
 and connects it to a
 dedicated, visible, persistent agent Chrome profile per repository/workspace
-over loopback through `~/dotfiles/bin/ai-chrome`, so no per-connection Chrome
+over loopback through `~/ai-chrome/bin/ai-chrome`, so no per-connection Chrome
 approval prompt is needed. Each repository gets its own isolated Chrome
 instance, window, profile, and credentials; logins made there persist across
 window closes, kills, and restarts. Do not assume the browser stack exists on a
@@ -80,7 +80,7 @@ explicit approval.
   its Chrome instance, window, cookies, and tabs stay bounded to that
   repository's profile. Never copy my personal Chrome profile, export cookies,
   extract session tokens, or weaken Chrome security settings.
-- Work in task-owned tabs created through `~/dotfiles/bin/ai-window`. Do not
+- Work in task-owned tabs created through `~/ai-chrome/bin/ai-window`. Do not
   navigate, close, or modify tabs belonging to other sessions, other
   repositories' profiles, or the user without asking. A page listing exposes
   other tabs' titles and URLs, so avoid unnecessary `list_pages` calls and
@@ -96,13 +96,13 @@ explicit approval.
   secrets.
 - The Chrome DevTools CLI is secondary and intended for scripted or
   token-efficient work. Run it through
-  `~/dotfiles/bin/ai-chrome cli <command...>`, which ensures this repository's
+  `~/ai-chrome/bin/ai-chrome cli <command...>`, which ensures this repository's
   agent Chrome exists and attaches its private loopback daemon; never call
   `chrome-devtools` against a fixed port or with `--autoConnect`. Do not drive
   the same tab from both interfaces.
 - Each workspace's agent Chrome listens only on loopback with an ephemeral
   port. The wrapper cleans it up after the final session exits when no task or
-  unowned tabs need to remain open. Use `~/dotfiles/bin/ai-chrome stop` only
+  unowned tabs need to remain open. Use `~/ai-chrome/bin/ai-chrome stop` only
   when intentionally ending every session using that profile. Never expose
   the debugging endpoint to the network.
 
@@ -110,7 +110,7 @@ When the interactive setup is installed, the global `/web-debug` command
 provides a ready-made prompt for ad hoc browser work under these rules.
 
 For the task-owned Chrome tab workflow and background-operation details, read
-`~/dotfiles/ai/BROWSER.md` before starting browser work. Skip it for tasks
+`~/ai-chrome/BROWSER.md` before starting browser work. Skip it for tasks
 that are not frontend or browser work.
 
 ## Code review comments

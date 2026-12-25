@@ -60,13 +60,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
-OPTIONAL_FAILURE_LABELS=()
-OPTIONAL_FAILURE_RETRIES=()
-
-record_optional_failure() {
-	OPTIONAL_FAILURE_LABELS+=("$1")
-	OPTIONAL_FAILURE_RETRIES+=("$2")
-}
+optional_failed=false
 
 get_system_type() {
 	if [[ $(uname) == "Darwin" ]]; then
@@ -121,7 +115,6 @@ ensure_homebrew() {
 		return
 	fi
 	/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-	# Both Apple Silicon and Intel installations may be missing from PATH.
 	for brew_bin in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
 		if [[ -x "$brew_bin" ]]; then
 			BREW_BIN="$brew_bin"
@@ -189,18 +182,7 @@ ensure_apt_packages() {
 	fi
 }
 
-MISE_APT_KEYRING_PATH="${DOTFILES_MISE_APT_KEYRING:-/etc/apt/keyrings/mise-archive-keyring.asc}"
-MISE_APT_SOURCE_PATH="${DOTFILES_MISE_APT_SOURCE:-/etc/apt/sources.list.d/mise.list}"
-MISE_APT_SIGNER_SHA256="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
 MISE_BIN=''
-
-file_sha256() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum "$1" | awk '{print $1}'
-	else
-		shasum -a 256 "$1" | awk '{print $1}'
-	fi
-}
 
 find_existing_mise() {
 	local candidate
@@ -213,71 +195,28 @@ find_existing_mise() {
 }
 
 ensure_mise_apt_repo() {
-	local source_line="deb [signed-by=$MISE_APT_KEYRING_PATH] https://mise.jdx.dev/deb stable main"
-	local source_ok=false
-	local key_ok=false
 	local changed=false
-	local actual_hash source_content tmpdir
-	if [[ -f "$MISE_APT_SOURCE_PATH" ]]; then
-		source_content="$(cat "$MISE_APT_SOURCE_PATH" 2>/dev/null || true)"
-		if [[ "$source_content" != "$source_line" ]]; then
-			printf 'Error: existing Mise APT source differs from expected: %s\n' "$MISE_APT_SOURCE_PATH" >&2
-			printf 'Expected: %s\n' "$source_line" >&2
-			return 1
-		fi
-		source_ok=true
-	fi
-	if [[ -f "$MISE_APT_KEYRING_PATH" ]]; then
-		actual_hash="$(file_sha256 "$MISE_APT_KEYRING_PATH" 2>/dev/null || true)"
-		if [[ "$actual_hash" != "$MISE_APT_SIGNER_SHA256" ]]; then
-			printf 'Error: existing Mise APT keyring does not match the expected checksum: %s\n' "$MISE_APT_KEYRING_PATH" >&2
-			return 1
-		fi
-		key_ok=true
-	fi
-	if [[ "$source_ok" == true && "$key_ok" == true ]]; then
-		return 0
-	fi
-	tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-mise-apt.XXXXXX")"
-	if [[ "$key_ok" != true ]]; then
-		if ! curl -fsSL https://mise.jdx.dev/gpg-key.pub -o "$tmpdir/mise-archive-keyring.asc"; then
-			printf 'Error: failed to download the Mise APT signing key.\n' >&2
-			rm -rf "$tmpdir"
-			return 1
-		fi
-		actual_hash="$(file_sha256 "$tmpdir/mise-archive-keyring.asc" 2>/dev/null || true)"
-		if [[ "$actual_hash" != "$MISE_APT_SIGNER_SHA256" ]]; then
-			printf 'Error: downloaded Mise APT signing key failed SHA-256 verification.\n' >&2
-			rm -rf "$tmpdir"
-			return 1
-		fi
-		if ! sudo mkdir -p "$(dirname "$MISE_APT_KEYRING_PATH")" || \
-			! sudo install -m 0644 "$tmpdir/mise-archive-keyring.asc" "$MISE_APT_KEYRING_PATH"; then
-			printf 'Error: failed to install the Mise APT signing key at %s.\n' "$MISE_APT_KEYRING_PATH" >&2
-			rm -rf "$tmpdir"
-			return 1
-		fi
+	local tmp
+	if [[ ! -f /etc/apt/keyrings/mise-archive-keyring.asc ]]; then
+		tmp="$(mktemp)"
+		curl -fsSL https://mise.jdx.dev/gpg-key.pub -o "$tmp"
+		sudo mkdir -p /etc/apt/keyrings
+		sudo install -m 0644 "$tmp" /etc/apt/keyrings/mise-archive-keyring.asc
+		rm -f "$tmp"
 		changed=true
 	fi
-	if [[ "$source_ok" != true ]]; then
-		printf '%s\n' "$source_line" > "$tmpdir/mise.list"
-		if ! sudo mkdir -p "$(dirname "$MISE_APT_SOURCE_PATH")" || \
-			! sudo install -m 0644 "$tmpdir/mise.list" "$MISE_APT_SOURCE_PATH"; then
-			printf 'Error: failed to install the Mise APT source at %s.\n' "$MISE_APT_SOURCE_PATH" >&2
-			rm -rf "$tmpdir"
-			return 1
-		fi
+	if [[ ! -f /etc/apt/sources.list.d/mise.list ]]; then
+		tmp="$(mktemp)"
+		printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.asc] https://mise.jdx.dev/deb stable main' > "$tmp"
+		sudo mkdir -p /etc/apt/sources.list.d
+		sudo install -m 0644 "$tmp" /etc/apt/sources.list.d/mise.list
+		rm -f "$tmp"
 		changed=true
 	fi
-	rm -rf "$tmpdir"
 	if [[ "$changed" == true ]]; then
-		if ! sudo apt-get update; then
-			printf 'Error: apt-get update failed after adding the Mise APT repository.\n' >&2
-			return 1
-		fi
+		sudo apt-get update
 		APT_INDEXES_REFRESHED=true
 	fi
-	return 0
 }
 
 ensure_mise_linux() {
@@ -285,13 +224,13 @@ ensure_mise_linux() {
 		printf 'Using Mise at %s\n' "$MISE_BIN"
 		return 0
 	fi
-	ensure_mise_apt_repo || return 1
+	ensure_mise_apt_repo
 	if ! apt_package_installed mise; then
 		refresh_apt_indexes_if_needed
 		sudo apt-get install -y mise
 	fi
 	if ! find_existing_mise; then
-		printf 'Error: Mise is installed but mise was not found on PATH. Ensure /usr/bin is on PATH or set DOTFILES_MISE_BIN.\n' >&2
+		printf 'Error: Mise is installed but mise was not found on PATH.\n' >&2
 		return 1
 	fi
 	printf 'Installed Mise at %s\n' "$MISE_BIN"
@@ -308,7 +247,7 @@ ensure_mise_macos() {
 		"$BREW_BIN" install --force-bottle mise
 	fi
 	if ! find_existing_mise; then
-		printf 'Error: Homebrew installed Mise but mise was not found on PATH. Ensure the Homebrew bin directory is on PATH or set DOTFILES_MISE_BIN.\n' >&2
+		printf 'Error: Homebrew installed Mise but mise was not found on PATH.\n' >&2
 		return 1
 	fi
 	printf 'Installed Mise at %s\n' "$MISE_BIN"
@@ -457,10 +396,6 @@ if [[ ! -f "$DOTFILES_DIR/setup-config.sh" ]]; then
 	exit 1
 fi
 
-CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-if [[ "$CONFIG_HOME" != /* ]]; then
-	CONFIG_HOME="$HOME/.config"
-fi
 set +x
 if [[ "$GUI_SETUP" == true ]]; then
 	bash "$DOTFILES_DIR/setup-config.sh" --gui
@@ -478,43 +413,29 @@ if [[ "$GUI_SETUP" == true ]]; then
 		exit "$cli_status"
 	fi
 	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
-	opencode_install_status=0
-	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
-		opencode_install_retry='brew install opencode'
-	else
-		opencode_install_retry='npm install --global @opencode/cli'
-	fi
 	if ! command -v opencode >/dev/null 2>&1; then
 		if [[ $SYSTEM_TYPE == "MacOS" ]]; then
-			"$BREW_BIN" install opencode || opencode_install_status=$?
+			"$BREW_BIN" install opencode || optional_failed=true
 		else
-			ensure_npm_global @opencode/cli || opencode_install_status=$?
+			ensure_npm_global @opencode/cli || optional_failed=true
 		fi
 	fi
-	opencode_setup_retry="bash \"$DOTFILES_DIR/bin/dotfiles-opencode-setup\""
-	if ((opencode_install_status != 0)); then
-		if command -v opencode >/dev/null 2>&1; then
-			record_optional_failure "OpenCode CLI installation" "$opencode_install_retry"
-			opencode_setup_status=0
-			bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup" || opencode_setup_status=$?
-			if ((opencode_setup_status != 0)); then
-				record_optional_failure "OpenCode browser tools setup" "$opencode_setup_retry"
+	if command -v opencode >/dev/null 2>&1; then
+		if [[ ! -f "$HOME/ai-chrome/setup.sh" ]]; then
+			if ! git clone https://github.com/yisonPylkita/ai-chrome.git "$HOME/ai-chrome"; then
+				printf 'Error: failed to clone ai-chrome.\n' >&2
+				optional_failed=true
 			fi
-		else
-			record_optional_failure \
-				"OpenCode CLI installation and browser tools setup" \
-				"$opencode_install_retry && $opencode_setup_retry"
 		fi
-	elif command -v opencode >/dev/null 2>&1; then
-		opencode_setup_status=0
-		bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup" || opencode_setup_status=$?
-		if ((opencode_setup_status != 0)); then
-			record_optional_failure "OpenCode browser tools setup" "$opencode_setup_retry"
+		if [[ -f "$HOME/ai-chrome/setup.sh" ]]; then
+			if ! bash "$HOME/ai-chrome/setup.sh"; then
+				printf 'Error: browser setup failed. Retry: bash ~/ai-chrome/setup.sh\n' >&2
+				optional_failed=true
+			fi
 		fi
 	else
-		record_optional_failure \
-			"OpenCode CLI installation" \
-			"$opencode_install_retry && $opencode_setup_retry"
+		printf 'Error: OpenCode CLI is not available; skipping browser setup.\n' >&2
+		optional_failed=true
 	fi
 fi
 
@@ -603,21 +524,12 @@ if [[ "$SSH_BOOTSTRAP_NEEDED" == "true" && "$SSH_WAS_AVAILABLE" == "false" ]]; t
 		cat "$HOME/.ssh/id_ed25519.pub"
 	fi
 	echo ""
-	echo "${BLUE}  ➡️  Add it to GitHub: https://github.com/settings/ssh/new${RESTORE}"
-	echo "${BLUE}  🔗 Or manage all keys at:  https://github.com/settings/keys${RESTORE}"
+	echo "${BLUE}  ➡️  Add it to GitHub: https://github.com/settings/keys${RESTORE}"
 	echo "${BLUE}============================================${RESTORE}"
 fi
 
-if (( ${#OPTIONAL_FAILURE_LABELS[@]} > 0 )); then
-	{
-		printf '\n%sCore setup completed, but optional steps failed:%s\n' "$BLUE" "$RESTORE"
-		for ((failure_index = 0; failure_index < ${#OPTIONAL_FAILURE_LABELS[@]}; failure_index++)); do
-			printf '  - %s\n    Retry: %s\n' \
-				"${OPTIONAL_FAILURE_LABELS[$failure_index]}" \
-				"${OPTIONAL_FAILURE_RETRIES[$failure_index]}"
-		done
-		printf 'Fix the failed optional step(s) and run the retry command(s) above.\n'
-	} >&2
+if [[ "$optional_failed" == true ]]; then
+	printf '\nCore setup completed, but optional steps failed.\n' >&2
 	exit 1
 fi
 

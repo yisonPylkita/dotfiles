@@ -39,20 +39,11 @@ dotfiles_init_env "$repo_dir"
 dotfiles_prepare_cli_environment install || exit 1
 mise_bin="$DOTFILES_MISE_SELECTED_BIN"
 
-canonical_target="$(dotfiles_canonical_target "$DOTFILES_MISE_CONFIG_FILE")"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-install.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
-ls_status=0
-ls_json="$("$mise_bin" -C "$scratch" ls --global --json)" || ls_status=$?
-if ((ls_status != 0)); then
-	printf 'Error: could not read global Mise tool state with %s (exit %s).\n' "$mise_bin" "$ls_status" >&2
-	exit "$ls_status"
-fi
-
 declared_status=0
-managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" \
-	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")" || declared_status=$?
+managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG")" || declared_status=$?
 if ((declared_status != 0)); then
 	printf 'Error: could not read managed tool declarations from Mise config (exit %s).\n' "$declared_status" >&2
 	exit "$declared_status"
@@ -62,48 +53,11 @@ if [[ -z "$managed_keys" ]]; then
 	exit 1
 fi
 
-entries="$(printf '%s\n' "$ls_json" | dotfiles_mise_entries_tsv \
-	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
-
-managed_effective=""
-has_managed=false
-while IFS=$'\t' read -r kind key paths; do
-	[[ -n "$kind" ]] || continue
-	if [[ "$kind" == managed ]]; then
-		has_managed=true
-		managed_effective="${managed_effective}${key}"$'\n'
-		continue
-	fi
-	if grep -Fqx -- "$key" <<< "$managed_keys"; then
-		printf 'Warning: user Mise definition for %s in %s takes precedence over the dotfiles fragment; leaving it unchanged.\n' "$key" "$paths" >&2
-		continue
-	fi
-	other_token="$(dotfiles_key_token "$key")"
-	conflict_key=''
-	while IFS= read -r managed_key; do
-		[[ -n "$managed_key" ]] || continue
-		if [[ "$(dotfiles_key_token "$managed_key")" == "$other_token" ]]; then
-			conflict_key="$managed_key"
-			break
-		fi
-	done <<< "$managed_keys"
-	if [[ -n "$conflict_key" ]]; then
-		printf 'Error: conflicting existing global Mise tool definition %s in %s overlaps dotfiles-managed %s.\n' "$key" "$paths" "$conflict_key" >&2
-		printf 'Refusing to install duplicate tools. Remove or align the existing definition, then rerun setup.\n' >&2
-		exit 1
-	fi
-done <<< "$entries"
-
-if [[ "$has_managed" != true || -z "$managed_effective" ]]; then
-	printf 'Error: no dotfiles-managed tools are active from %s. Check for overriding user configuration.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
-	exit 1
-fi
-
 set -- -C "$scratch" install
 while IFS= read -r tool; do
 	[[ -n "$tool" ]] || continue
 	set -- "$@" "$tool"
-done <<< "$managed_effective"
+done <<< "$managed_keys"
 
 install_status=0
 "$mise_bin" "$@" || install_status=$?

@@ -22,24 +22,11 @@ path=("$HOME/.cargo/bin" $path)
 [[ -d "$HOME/.local/share/fnm" ]] && path=("$HOME/.local/share/fnm" $path)
 path=("$HOME/.local/bin" $path)
 
-mise_data_dir="${MISE_DATA_DIR:-}"
-if [[ -n "$mise_data_dir" && "$mise_data_dir" != /* ]]; then
-  mise_data_dir=''
-fi
-if [[ -z "$mise_data_dir" ]]; then
-  mise_data_xdg="${XDG_DATA_HOME:-$HOME/.local/share}"
-  if [[ "$mise_data_xdg" != /* ]]; then
-    mise_data_xdg="$HOME/.local/share"
-  fi
-  while [[ "$mise_data_xdg" == */ && "$mise_data_xdg" != "/" ]]; do
-    mise_data_xdg="${mise_data_xdg%/}"
-  done
-  mise_data_dir="$mise_data_xdg/mise"
-fi
+mise_data_dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 if [[ -d "$mise_data_dir/shims" ]] && command -v mise >/dev/null 2>&1; then
   path=("$mise_data_dir/shims" $path)
 fi
-unset mise_data_dir mise_data_xdg
+unset mise_data_dir
 export PATH
 
 [[ -r "$HOME/.zshenv_local" ]] && source "$HOME/.zshenv_local"
