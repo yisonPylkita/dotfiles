@@ -333,7 +333,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	if [[ "$GUI_SETUP" == true ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
-			neovim fzf git-lfs python node fnm direnv uv
+			neovim fzf git-lfs python node fnm direnv uv mpv
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
 		echo "${BLUE}Ensuring Mise${RESTORE}"
@@ -515,9 +515,30 @@ install_nerd_font() {
 	fi
 }
 
+install_mpv_wrapper() {
+	mkdir -p "$HOME/Applications"
+	osacompile -o "$HOME/Applications/mpv.app" <<'APPLESCRIPT'
+on run
+    do shell script "/opt/homebrew/bin/mpv --player-operation-mode=pseudo-gui </dev/null >/dev/null 2>&1 &"
+end run
+
+on open selectedFiles
+    set args to ""
+    repeat with f in selectedFiles
+        set args to args & " " & quoted form of POSIX path of f
+    end repeat
+    do shell script "/opt/homebrew/bin/mpv --player-operation-mode=pseudo-gui --" & args & " </dev/null >/dev/null 2>&1 &"
+end open
+APPLESCRIPT
+}
+
 if [[ "$GUI_SETUP" == true ]]; then
 	echo "${BLUE}Installing CaskaydiaCove Nerd Font${RESTORE}"
 	install_nerd_font
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		echo "${BLUE}Installing mpv wrapper${RESTORE}"
+		install_mpv_wrapper
+	fi
 fi
 
 if [[ -f "$HOME/.config/dotfiles/setup.local.bash" ]]; then
