@@ -9,7 +9,7 @@ bash ./new.bash --gui
 
 The bare command installs a minimal terminal environment: Zsh, Git, curl, jq, tmux, htop, and the shared shell configuration.
 
-`--gui` also installs Mise and its six managed CLI tools (Starship, ripgrep, lsd, bat, GitUI, Zellij), Node/fnm, Rust, Neovim, fzf, Python/uv, OpenCode, the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. On macOS it also installs mpv and creates the `~/Applications/mpv.app` wrapper. The remote bootstrap URLs are:
+`--gui` also installs Mise and its six managed CLI tools (Starship, ripgrep, lsd, bat, GitUI, Zellij), Node/fnm, Rust, Neovim, fzf, Python/uv, OpenCode, the Chrome DevTools MCP/CLI and skills, Ghostty, and the Nerd Font. On macOS it also installs mpv and duti, creates the `~/Applications/mpv.app` wrapper, and registers it as the default handler for common video extensions. The remote bootstrap URLs are:
 
 ```sh
 bash <(curl -fsSL https://yisonpylkita.github.io/new.bash)
