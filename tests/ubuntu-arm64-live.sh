@@ -2,24 +2,25 @@
 # shellcheck disable=SC1091,SC2016,SC2024,SC2337
 set -euo pipefail
 
+script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tests/live-common.sh
+source "$script_dir/live-common.sh"
+
 staging="${1:-/tmp/dotfiles}"
 evidence="/tmp/dotfiles-live-evidence"
 standard_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 expected_signer_sha="91c72340c5cc84ae2ba98c1070083feacf789b0a4a3d34b2416147769e475d96"
 
 fail() {
-	printf 'FAIL: %s\n' "$*" >&2
-	exit 1
+	live_fail "$@"
 }
 
 section() {
-	printf '\n=== %s ===\n' "$*"
+	live_section "$@"
 }
 
 assert_eq() {
-	if [[ "$1" != "$2" ]]; then
-		fail "expected '$2' but got '$1': ${3:-}"
-	fi
+	live_assert_eq "$@"
 }
 
 user_path() {
@@ -43,6 +44,22 @@ run_user_log() {
 	local log="$evidence/$label.log"
 	if sudo -u "$user" -H env -i HOME="$home" USER="$user" LOGNAME="$user" \
 		SHELL=/bin/bash PATH="$(user_path "$home")" TERM=xterm-256color LANG=en_US.UTF-8 "$@" \
+		>"$log" 2>&1; then
+		return 0
+	fi
+	tail -120 "$log" >&2 || true
+	fail "$label exited nonzero"
+}
+
+run_user_cwd_zsh_log() {
+	local cwd="$1"
+	local user="$2"
+	local home="$3"
+	local label="$4"
+	shift 4
+	local log="$evidence/$label.log"
+	if (cd "$cwd" && sudo -u "$user" -H env -i HOME="$home" USER="$user" LOGNAME="$user" \
+		SHELL=/bin/zsh PATH="$(user_path "$home")" TERM=xterm-256color LANG=en_US.UTF-8 "$@") \
 		>"$log" 2>&1; then
 		return 0
 	fi
@@ -79,6 +96,18 @@ installs_snapshot() {
 	find "$root" -type f -printf '%p\t%s\t%T@\n' 2>/dev/null | sort
 }
 
+mise_cache_snapshot() {
+	local home="$1"
+	local base
+	for base in "$home/.cache/mise" "$home/.local/share/mise/downloads"; do
+		if [[ -d "$base" ]]; then
+			find "$base" -type f ! -path '*/lockfiles/*' -printf '%p\t%s\t%T@\n'
+		fi
+	done | sort
+}
+
+[[ "${DOTFILES_LIVE_DISPOSABLE:-}" == "1" ]] || \
+	fail "refusing to run outside a disposable guest; set DOTFILES_LIVE_DISPOSABLE=1"
 [[ "$(id -u)" == 0 ]] || fail "run as root inside the disposable Ubuntu guest"
 [[ -f /etc/os-release ]] || fail "missing /etc/os-release"
 . /etc/os-release
@@ -115,8 +144,16 @@ done
 section "Creating ordinary non-root test accounts"
 for user in dotmin dotfull; do
 	if id "$user" >/dev/null 2>&1; then
-		userdel -r "$user" >/dev/null 2>&1 || true
+		fail "refusing to reuse or delete existing user in disposable guest: $user"
 	fi
+	if [[ -e "/home/$user" ]]; then
+		fail "refusing to reuse existing home directory in disposable guest: /home/$user"
+	fi
+done
+if [[ -e /etc/sudoers.d/dotfiles-live-test ]]; then
+	fail "refusing to overwrite existing sudoers test file"
+fi
+for user in dotmin dotfull; do
 	useradd -m -s /bin/bash "$user"
 done
 printf 'dotmin ALL=(ALL) NOPASSWD:ALL\ndotfull ALL=(ALL) NOPASSWD:ALL\n' \
@@ -140,6 +177,7 @@ for file in .zsh_local .zshenv_local .config/dotfiles/setup.local.bash; do
 	[[ -f "/home/dotmin/$file" && ! -L "/home/dotmin/$file" ]] || fail "minimal private file missing: $file"
 done
 [[ ! -e /home/dotmin/.config/mise ]] || fail "minimal profile linked Mise configuration"
+assert_eq "$(cat /home/dotmin/.local/state/dotfiles/profile)" "minimal" "minimal profile marker"
 for file in dotfiles-cli-install dotfiles-cli-update dotfiles-rustup-update dotfiles-rust-update; do
 	[[ ! -e "/home/dotmin/.local/bin/$file" ]] || fail "minimal profile linked $file"
 done
@@ -148,11 +186,11 @@ done
 if command -v mise >/dev/null 2>&1; then
 	fail "minimal profile installed mise"
 fi
-run_user_log dotmin /home/dotmin min-shell-first zsh -l -i -c \
+run_user_cwd_zsh_log /home/dotmin dotmin /home/dotmin min-shell-first zsh -l -i -c \
 	'alias la; command -v mise >/dev/null 2>&1 && exit 9 || true; update_tools; echo tools=$?; update_rust; echo rust=$?'
-grep -q "la='ls -la'" "$evidence/min-shell-first.log" || fail "minimal la alias did not fall back to ls"
-grep -q '^tools=0$' "$evidence/min-shell-first.log" || fail "minimal update_tools did not skip cleanly"
-grep -q '^rust=0$' "$evidence/min-shell-first.log" || fail "minimal update_rust did not skip cleanly"
+live_assert_exact_line "$evidence/min-shell-first.log" "la='ls -la'" "minimal la alias"
+live_assert_exact_line "$evidence/min-shell-first.log" "tools=0" "minimal update_tools"
+live_assert_exact_line "$evidence/min-shell-first.log" "rust=0" "minimal update_rust"
 
 section "Minimal profile second run repairs links"
 rm -f /home/dotmin/.zshrc
@@ -164,11 +202,11 @@ run_user_log dotmin /home/dotmin min-second bash -c \
 backup_file="$(find /home/dotmin/.local/state/dotfiles -path '*/originals/home/dotmin/.zshrc' -type f | head -1 || true)"
 [[ -n "$backup_file" && "$(cat "$backup_file")" == "minimal drift" ]] || fail "minimal drift backup missing"
 [[ ! -e /home/dotmin/.config/mise ]] || fail "second minimal run linked Mise configuration"
-run_user_log dotmin /home/dotmin min-shell-second zsh -l -i -c \
+run_user_cwd_zsh_log /home/dotmin dotmin /home/dotmin min-shell-second zsh -l -i -c \
 	'alias la; update_tools; echo tools=$?; update_rust; echo rust=$?'
-grep -q "la='ls -la'" "$evidence/min-shell-second.log" || fail "second minimal shell alias wrong"
-grep -q '^tools=0$' "$evidence/min-shell-second.log" || fail "second minimal update_tools failed"
-grep -q '^rust=0$' "$evidence/min-shell-second.log" || fail "second minimal update_rust failed"
+live_assert_exact_line "$evidence/min-shell-second.log" "la='ls -la'" "second minimal la alias"
+live_assert_exact_line "$evidence/min-shell-second.log" "tools=0" "second minimal update_tools"
+live_assert_exact_line "$evidence/min-shell-second.log" "rust=0" "second minimal update_rust"
 
 section "Preparing narrowly scoped OpenCode CLI fixture"
 printf 'Live test exclusion: OpenCode CLI mcp list/debug config returns HTTP 500 in the current npm release; the unrelated OpenCode command is fixture-isolated.\n' >> "$evidence/exclusions.log"
@@ -200,6 +238,7 @@ chown -R dotfull:dotfull /home/dotfull/.cargo
 section "Full profile first run"
 run_user_log dotfull /home/dotfull full-first bash -c \
 	'cd /home/dotfull/dotfiles && bash ./new.bash --gui'
+assert_eq "$(cat /home/dotfull/.local/state/dotfiles/profile)" "full" "full profile marker"
 
 section "Verifying Mise installation, links and configuration"
 [[ -x /usr/bin/mise ]] || fail "/usr/bin/mise is missing after full setup"
@@ -230,13 +269,88 @@ for tool in starship rg lsd bat gitui zellij; do
 done
 
 section "Verifying six managed tools, architecture and shell startup"
-run_user_log dotfull /home/dotfull full-login-shell zsh -l -c \
-	'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); printf "%s\t%s\n" "$c" "$p"; case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) exit 9 ;; esac; done; starship --version; rg --version | head -1; lsd --version; bat --version | head -1; gitui --version; zellij --version'
-run_user_log dotfull /home/dotfull full-interactive-shell zsh -l -i -c \
-	'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); printf "%s\t%s\n" "$c" "$p"; case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) exit 9 ;; esac; done; alias la; dupes=$(print -l -- $path | sort | uniq -d | wc -l); echo path_dupes=$dupes; [ "$dupes" -eq 0 ]; starship init zsh >/dev/null && echo starship-init-ok; zellij --version'
-grep -q "la='lsd -la'" "$evidence/full-interactive-shell.log" || fail "full la alias does not use lsd"
-grep -q '^path_dupes=0$' "$evidence/full-interactive-shell.log" || fail "interactive PATH has duplicates"
-grep -q '^starship-init-ok$' "$evidence/full-interactive-shell.log" || fail "starship init failed"
+full_login_cmd='
+for c in starship rg lsd bat gitui zellij; do
+  p=$(command -v "$c")
+  printf "%s\t%s\n" "$c" "$p"
+  case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) exit 9 ;; esac
+done
+starship --version
+rg --version | head -1
+lsd --version
+bat --version | head -1
+gitui --version
+zellij --version
+i=0
+mise_i=0
+cargo_i=0
+for dir in $path; do
+  i=$((i + 1))
+  print -r -- "PATH_ENTRY:$i:$dir"
+  if [[ "$mise_i" == 0 ]]; then
+    case "$dir" in
+      "$HOME"/.local/share/mise/*) mise_i=$i ;;
+    esac
+  fi
+  if [[ "$cargo_i" == 0 && "$dir" == "$HOME/.cargo/bin" ]]; then
+    cargo_i=$i
+  fi
+done
+print -r -- "path_ranks:$mise_i:$cargo_i:"
+'
+run_user_cwd_zsh_log /home/dotfull dotfull /home/dotfull full-login-shell zsh -l -c "$full_login_cmd"
+full_interactive_cmd='
+for c in starship rg lsd bat gitui zellij; do
+  p=$(command -v "$c")
+  printf "%s\t%s\n" "$c" "$p"
+  case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) exit 9 ;; esac
+done
+alias la
+dupes=$(print -l -- $path | sort | uniq -d | wc -l | tr -d " ")
+echo "path_dupes=$dupes"
+print -r -- "starship_shell=${STARSHIP_SHELL:-}"
+print -r -- "starship_hook=$(whence -w prompt_starship_precmd 2>/dev/null || true)"
+case "$PROMPT" in
+  *starship*) print -r -- "starship_prompt=yes" ;;
+  *) print -r -- "starship_prompt=no" ;;
+esac
+i=0
+mise_i=0
+cargo_i=0
+for dir in $path; do
+  i=$((i + 1))
+  print -r -- "PATH_ENTRY:$i:$dir"
+  if [[ "$mise_i" == 0 ]]; then
+    case "$dir" in
+      "$HOME"/.local/share/mise/*) mise_i=$i ;;
+    esac
+  fi
+  if [[ "$cargo_i" == 0 && "$dir" == "$HOME/.cargo/bin" ]]; then
+    cargo_i=$i
+  fi
+done
+print -r -- "path_ranks:$mise_i:$cargo_i:"
+cargo_path=$(command -v cargo 2>/dev/null || true)
+rustc_path=$(command -v rustc 2>/dev/null || true)
+print -r -- "cargo_path=$cargo_path"
+print -r -- "rustc_path=$rustc_path"
+if [[ -n "$cargo_path" ]]; then
+  print -r -- "cargo_version=$(cargo --version 2>/dev/null | head -1)"
+fi
+if [[ -n "$rustc_path" ]]; then
+  print -r -- "rustc_version=$(rustc --version 2>/dev/null | head -1)"
+fi
+print -r -- "rustup_which_cargo=$(rustup which cargo 2>/dev/null || true)"
+print -r -- "rustup_which_rustc=$(rustup which rustc 2>/dev/null || true)"
+zellij --version
+'
+run_user_cwd_zsh_log /home/dotfull dotfull /home/dotfull full-interactive-shell zsh -l -i -c "$full_interactive_cmd"
+live_assert_exact_line "$evidence/full-interactive-shell.log" "la='lsd -la'" "full la alias"
+live_assert_exact_line "$evidence/full-interactive-shell.log" "path_dupes=0" "interactive PATH duplicates"
+live_assert_starship_initialized "$evidence/full-interactive-shell.log"
+live_assert_path_order "$evidence/full-login-shell.log"
+live_assert_path_order "$evidence/full-interactive-shell.log"
+live_assert_rustup_proxies "$evidence/full-interactive-shell.log" /home/dotfull
 for tool in starship rg lsd bat gitui zellij; do
 	path="$(mise_which_user dotfull /home/dotfull "$tool")"
 	resolved="$(readlink -f "$path")"
@@ -247,26 +361,47 @@ for tool in starship rg lsd bat gitui zellij; do
 done
 grep -q '^ripgrep [0-9]' "$evidence/full-tools-versions.log" || fail "rg command is not ripgrep"
 
-section "Project missing pin does not download during shell startup"
+section "Project missing pin is recognized without startup download"
 mkdir -p /home/dotfull/missing-pin
 printf '[tools]\n"aqua:starship/starship" = "1.0.0"\n' > /home/dotfull/missing-pin/mise.toml
 chown -R dotfull:dotfull /home/dotfull/missing-pin
+missing_project_before="$(sha256sum /home/dotfull/missing-pin/mise.toml)"
+installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-before-missing-pin.tsv"
+mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-before-missing-pin.tsv"
 start_ns="$(date +%s%N)"
-if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
 	SHELL=/bin/zsh PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
-	HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
-	zsh -l -i -c 'cd /home/dotfull/missing-pin; print shell-ok' \
-	>"$evidence/missing-pin-shell.log" 2>&1; then
+	HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+	zsh -l -i -c '
+		print -r -- "start_cwd=$PWD"
+		cd /home/dotfull/missing-pin
+		print -r -- "starship_shell=${STARSHIP_SHELL:-}"
+		line=$(mise current 2>/dev/null | grep "^aqua:starship/starship " || true)
+		print -r -- "pin=${line##* }"
+		print -r -- "starship_after=$(command -v starship 2>/dev/null || true)"
+		print shell-ok
+	') >"$evidence/missing-pin-shell.log" 2>&1; then
 	cat "$evidence/missing-pin-shell.log" >&2
-	fail "shell startup in missing-pin project failed"
+	fail "shell in missing-pin project failed"
 fi
 end_ns="$(date +%s%N)"
 printf 'missing_pin_shell_ms=%s\n' "$(( (end_ns - start_ns) / 1000000 ))" >> "$evidence/missing-pin-shell.log"
-grep -q '^shell-ok$' "$evidence/missing-pin-shell.log" || fail "missing-pin shell did not complete"
-[[ ! -e /home/dotfull/.local/share/mise/installs/aqua-starship-starship/1.0.0 ]] || fail "shell startup installed missing project pin"
-[[ "$(ls -A /home/dotfull/missing-pin)" == "mise.toml" ]] || fail "shell startup changed missing-pin project files"
-if grep -q 'installing 1 tool\|installed 1 tool' "$evidence/missing-pin-shell.log"; then
-	fail "shell startup attempted to install missing project pin"
+live_assert_exact_line "$evidence/missing-pin-shell.log" "start_cwd=/home/dotfull" "missing-pin parent cwd"
+live_assert_exact_line "$evidence/missing-pin-shell.log" "starship_shell=zsh" "missing-pin Starship initialization"
+live_assert_exact_line "$evidence/missing-pin-shell.log" "pin=1.0.0" "missing-pin recognition"
+live_assert_exact_line "$evidence/missing-pin-shell.log" "shell-ok" "missing-pin shell completion"
+[[ ! -e /home/dotfull/.local/share/mise/installs/aqua-starship-starship/1.0.0 ]] || fail "shell installed missing project pin"
+[[ "$(ls -A /home/dotfull/missing-pin)" == "mise.toml" ]] || fail "shell changed missing-pin project files"
+assert_eq "$(sha256sum /home/dotfull/missing-pin/mise.toml)" "$missing_project_before" "missing-pin mise.toml changed"
+if grep '^starship_after=' "$evidence/missing-pin-shell.log" | grep -q '1\.0\.0'; then
+	fail "missing project pin leaked into starship resolution"
+fi
+installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-after-missing-pin.tsv"
+diff -u "$evidence/installs-before-missing-pin.tsv" "$evidence/installs-after-missing-pin.tsv" || fail "shell startup changed Mise installs"
+mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-after-missing-pin.tsv"
+diff -u "$evidence/mise-cache-before-missing-pin.tsv" "$evidence/mise-cache-after-missing-pin.tsv" || fail "shell startup changed Mise download cache"
+if grep -Eiq 'installing [0-9]+ tools?|installed [0-9]+ tools?|downloading|failed to download|error sending request|connection refused|dns error' "$evidence/missing-pin-shell.log"; then
+	fail "shell startup produced download or install evidence for missing project pin"
 fi
 
 section "Legacy Cargo copies stay preserved and Mise wins"
@@ -275,22 +410,22 @@ for tool in starship rg lsd bat gitui zellij; do
 	chmod 755 "/home/dotfull/.cargo/bin/$tool"
 	chown dotfull:dotfull "/home/dotfull/.cargo/bin/$tool"
 done
-if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
 	SHELL=/bin/zsh PATH="/home/dotfull/.cargo/bin:$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
-	zsh -l -i -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; for c in starship rg lsd bat gitui zellij; do out=$("$c" --version 2>&1 | head -1); case "$out" in legacy-*) echo "LEGACY $c $out"; exit 9 ;; esac; done; echo legacy-shell-ok' \
+	zsh -l -i -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/installs/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; for c in starship rg lsd bat gitui zellij; do out=$("$c" --version 2>&1 | head -1); case "$out" in legacy-*) echo "LEGACY $c $out"; exit 9 ;; esac; done; echo legacy-shell-ok') \
 	>"$evidence/legacy-shell.log" 2>&1; then
 	cat "$evidence/legacy-shell.log" >&2
 	fail "Mise did not win over legacy Cargo copies in interactive shell"
 fi
-grep -q '^legacy-shell-ok$' "$evidence/legacy-shell.log" || fail "legacy shell check failed"
-if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+live_assert_exact_line "$evidence/legacy-shell.log" "legacy-shell-ok" "legacy shell check"
+if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
 	SHELL=/bin/zsh PATH="/home/dotfull/.cargo/bin:$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
-	zsh -l -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; echo legacy-login-ok' \
+	zsh -l -c 'for c in starship rg lsd bat gitui zellij; do p=$(command -v "$c"); case "$p" in /home/dotfull/.local/share/mise/shims/*) ;; *) echo "BADPATH $c $p"; exit 9 ;; esac; done; echo legacy-login-ok') \
 	>"$evidence/legacy-login-shell.log" 2>&1; then
 	cat "$evidence/legacy-login-shell.log" >&2
 	fail "Mise did not win over legacy Cargo copies in login shell"
 fi
-grep -q '^legacy-login-ok$' "$evidence/legacy-login-shell.log" || fail "legacy login shell check failed"
+live_assert_exact_line "$evidence/legacy-login-shell.log" "legacy-login-ok" "legacy login shell check"
 run_user_log dotfull /home/dotfull duplicate-warning bash -c \
 	'PATH="/home/dotfull/.cargo/bin:$PATH" /home/dotfull/.local/bin/dotfiles-cli-install'
 grep -q 'duplicate starship found at /home/dotfull/.cargo/bin/starship' "$evidence/duplicate-warning.log" || fail "duplicate warning missing"
@@ -309,15 +444,27 @@ run_user_log dotfull /home/dotfull project-install bash -c \
 	'cd /home/dotfull/project-old && /usr/bin/mise install'
 project_bat="$(user_out dotfull /home/dotfull bash -c 'cd /home/dotfull/project-old && /usr/bin/mise which bat')"
 case "$project_bat" in */0.25.0/*) ;; *) fail "project did not pin bat 0.25.0: $project_bat" ;; esac
-if ! sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
+installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-before-installed-pin-shell.tsv"
+if ! (cd /home/dotfull && sudo -u dotfull -H env -i HOME=/home/dotfull USER=dotfull LOGNAME=dotfull \
 	SHELL=/bin/zsh PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 \
-	zsh -l -i -c 'cd /home/dotfull/project-old && p=$(command -v bat) && printf "%s\n" "$p" && bat --version | head -1' \
-	>"$evidence/project-shell-override.log" 2>&1; then
+	zsh -l -i -c '
+		print -r -- "start_cwd=$PWD"
+		cd /home/dotfull/project-old
+		line=$(mise current 2>/dev/null | grep "^aqua:sharkdp/bat " || true)
+		print -r -- "bat_pin=${line##* }"
+		p=$(command -v bat)
+		print -r -- "bat_path=$p"
+		bat --version | head -1
+	') >"$evidence/project-shell-override.log" 2>&1; then
 	cat "$evidence/project-shell-override.log" >&2
 	fail "project shell override failed"
 fi
-grep -q '/0.25.0/' "$evidence/project-shell-override.log" || fail "project shell did not use pinned bat 0.25.0"
-grep -q 'bat 0.25.0' "$evidence/project-shell-override.log" || fail "project bat version wrong"
+live_assert_exact_line "$evidence/project-shell-override.log" "start_cwd=/home/dotfull" "installed-pin parent cwd"
+live_assert_exact_line "$evidence/project-shell-override.log" "bat_pin=0.25.0" "installed project pin recognition"
+live_assert_contains "$evidence/project-shell-override.log" '^bat_path=/home/dotfull/\.local/share/mise/installs/.*/0\.25\.0/.*$' "project shell pinned bat path"
+live_assert_contains "$evidence/project-shell-override.log" '^bat 0\.25\.0' "project bat version"
+installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-after-installed-pin-shell.tsv"
+diff -u "$evidence/installs-before-installed-pin-shell.tsv" "$evidence/installs-after-installed-pin-shell.tsv" || fail "installed-pin shell startup changed Mise installs"
 find /home/dotfull/project-old -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > "$evidence/project-files-before-update.tsv"
 installs_snapshot /home/dotfull/.local/share/mise/installs > "$evidence/installs-before-update.tsv"
 start_ns="$(date +%s%N)"
@@ -364,15 +511,7 @@ assert_eq "$project_after" "$project_before" "project files changed by rust upda
 
 section "Fast repeat CLI updates"
 six_snapshot dotfull /home/dotfull > "$evidence/six-before-updates.tsv"
-mise_cache_snapshot() {
-	local base
-	for base in /home/dotfull/.cache/mise /home/dotfull/.local/share/mise/downloads; do
-		if [[ -d "$base" ]]; then
-			find "$base" -type f -printf '%p\t%s\t%T@\n'
-		fi
-	done | sort
-}
-mise_cache_snapshot > "$evidence/mise-cache-before-updates.tsv"
+mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-before-updates.tsv"
 start_ns="$(date +%s%N)"
 run_user_log dotfull /home/dotfull update-dry bash -c '/home/dotfull/.local/bin/dotfiles-cli-update --dry-run'
 end_ns="$(date +%s%N)"
@@ -394,7 +533,7 @@ for log in update-dry update-first update-second; do
 done
 six_snapshot dotfull /home/dotfull > "$evidence/six-after-updates.tsv"
 diff -u "$evidence/six-before-updates.tsv" "$evidence/six-after-updates.tsv" || fail "repeat updates changed managed binaries"
-mise_cache_snapshot > "$evidence/mise-cache-after-updates.tsv"
+mise_cache_snapshot /home/dotfull > "$evidence/mise-cache-after-updates.tsv"
 diff -u "$evidence/mise-cache-before-updates.tsv" "$evidence/mise-cache-after-updates.tsv" || fail "repeat updates changed Mise download cache"
 
 section "Missing shim and missing binary repair"

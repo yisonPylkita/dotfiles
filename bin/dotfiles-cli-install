@@ -33,156 +33,36 @@ resolve_script_dir() {
 	cd -P "$(dirname "$source")" && pwd
 }
 
-normalize_abs() {
-	local value="${1:-}"
-	local fallback="$2"
-	if [[ -n "$value" && "$value" == /* ]]; then
-		while [[ "$value" == */ && "$value" != "/" ]]; do
-			value="${value%/}"
-		done
-		printf '%s\n' "$value"
-	else
-		printf '%s\n' "$fallback"
-	fi
-}
-
-version_ge() {
-	local have="$1"
-	local want="$2"
-	local h1 h2 h3 w1 w2 w3
-	IFS=. read -r h1 h2 h3 <<< "$have"
-	IFS=. read -r w1 w2 w3 <<< "$want"
-	h1=$((10#${h1:-0}))
-	h2=$((10#${h2:-0}))
-	h3=$((10#${h3:-0}))
-	w1=$((10#${w1:-0}))
-	w2=$((10#${w2:-0}))
-	w3=$((10#${w3:-0}))
-	if ((h1 != w1)); then
-		((h1 > w1))
-		return
-	fi
-	if ((h2 != w2)); then
-		((h2 > w2))
-		return
-	fi
-	((h3 >= w3))
-}
-
-key_token() {
-	local key="${1##*:}"
-	printf '%s\n' "${key##*/}"
-}
-
-MISE_MIN_VERSION="2026.12.0"
-
-find_mise() {
-	local candidate="${DOTFILES_MISE_BIN:-}"
-	if [[ -n "$candidate" ]]; then
-		if [[ -x "$candidate" ]]; then
-			printf '%s\n' "$candidate"
-			return 0
-		fi
-		return 1
-	fi
-	candidate="$(command -v mise 2>/dev/null || true)"
-	if [[ -n "$candidate" && -x "$candidate" ]]; then
-		printf '%s\n' "$candidate"
-		return 0
-	fi
-	for candidate in \
-		/opt/homebrew/bin/mise \
-		/usr/local/bin/mise \
-		/home/linuxbrew/.linuxbrew/bin/mise \
-		/usr/bin/mise \
-		"$HOME/.local/bin/mise" \
-		"$HOME/.cargo/bin/mise"; do
-		if [[ -x "$candidate" ]]; then
-			printf '%s\n' "$candidate"
-			return 0
-		fi
-	done
-	return 1
-}
+repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
+source "$repo_dir/bin/dotfiles-mise-lib.sh"
+dotfiles_init_env "$repo_dir"
 
 if ! command -v jq >/dev/null 2>&1; then
 	printf 'Error: jq is required to install Mise-managed CLI tools.\n' >&2
 	exit 1
 fi
 
-repo_dir="$(cd -P "$(resolve_script_dir)/.." && pwd)"
-tracked_config="$repo_dir/.config/mise/conf.d/00-dotfiles.toml"
-if [[ ! -f "$tracked_config" ]]; then
-	printf 'Error: tracked Mise configuration is missing: %s\n' "$tracked_config" >&2
+if [[ ! -f "$DOTFILES_TRACKED_CONFIG" ]]; then
+	printf 'Error: tracked Mise configuration is missing: %s\n' "$DOTFILES_TRACKED_CONFIG" >&2
+	exit 1
+fi
+if [[ ! -e "$DOTFILES_MISE_CONFIG_FILE" ]]; then
+	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
 	exit 1
 fi
 
-managed_keys="$(awk '
-	/^[[:space:]]*\[tools\][[:space:]]*$/ { in_tools=1; next }
-	/^[[:space:]]*\[/ { in_tools=0 }
-	in_tools && /^[[:space:]]*"/ {
-		line=$0
-		sub(/^[[:space:]]*"/, "", line)
-		sub(/".*/, "", line)
-		print line
-	}
-' "$tracked_config")"
-if [[ -z "$managed_keys" ]]; then
-	printf 'Error: no tool declarations found in %s.\n' "$tracked_config" >&2
-	exit 1
-fi
-
-xdg_config_home="$(normalize_abs "${XDG_CONFIG_HOME:-}" "$HOME/.config")"
-xdg_data_home="$(normalize_abs "${XDG_DATA_HOME:-}" "$HOME/.local/share")"
-xdg_cache_home="$(normalize_abs "${XDG_CACHE_HOME:-}" "$HOME/.cache")"
-xdg_state_home="$(normalize_abs "${XDG_STATE_HOME:-}" "$HOME/.local/state")"
-export XDG_CONFIG_HOME="$xdg_config_home"
-export XDG_DATA_HOME="$xdg_data_home"
-export XDG_CACHE_HOME="$xdg_cache_home"
-export XDG_STATE_HOME="$xdg_state_home"
-
-if [[ -n "${MISE_CONFIG_DIR:-}" ]]; then
-	if [[ "$MISE_CONFIG_DIR" == /* ]]; then
-		mise_config_dir="$MISE_CONFIG_DIR"
-	else
-		mise_config_dir="$xdg_config_home/mise"
-		export MISE_CONFIG_DIR="$mise_config_dir"
-	fi
-else
-	mise_config_dir="$xdg_config_home/mise"
-fi
-mise_config_file="$mise_config_dir/conf.d/00-dotfiles.toml"
-
-if [[ -n "${MISE_DATA_DIR:-}" ]]; then
-	if [[ "$MISE_DATA_DIR" == /* ]]; then
-		mise_data_dir="$MISE_DATA_DIR"
-	else
-		mise_data_dir="$xdg_data_home/mise"
-		export MISE_DATA_DIR="$mise_data_dir"
-	fi
-else
-	mise_data_dir="$xdg_data_home/mise"
-fi
-
-if [[ ! -e "$mise_config_file" ]]; then
-	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$mise_config_file" >&2
-	exit 1
-fi
-
-mise_bin="$(find_mise || true)"
+mise_bin="$(dotfiles_find_mise_candidate || true)"
 if [[ -z "$mise_bin" ]]; then
 	printf 'Error: mise is not installed. Run setup --gui on a full profile or install Mise first.\n' >&2
 	exit 1
 fi
-
-version_output="$("$mise_bin" --version 2>/dev/null || true)"
-mise_version="${version_output%% *}"
-mise_version="${mise_version#v}"
-if [[ ! "$mise_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! version_ge "$mise_version" "$MISE_MIN_VERSION"; then
-	printf 'Error: incompatible mise at %s (version %s); require >= %s.\n' "$mise_bin" "${mise_version:-unknown}" "$MISE_MIN_VERSION" >&2
+if ! dotfiles_validate_mise "$mise_bin"; then
+	printf 'Error: incompatible mise at %s (version %s); require >= %s.\n' \
+		"$mise_bin" "${DOTFILES_MISE_VERSION:-unknown}" "$DOTFILES_MISE_MIN_VERSION" >&2
 	exit 1
 fi
 
+canonical_target="$(dotfiles_canonical_target "$DOTFILES_MISE_CONFIG_FILE")"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-install.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
@@ -203,16 +83,20 @@ if ((ls_status != 0)); then
 	exit "$ls_status"
 fi
 
-entries="$(printf '%s\n' "$ls_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
-	to_entries[]
-	| .key as $key
-	| (([.value[]? | .source.path? // ""] | unique)) as $paths
-	| [
-			(if ([.value[]? | .source.path? // ""] | any(.[]; . == $target or . == $source)) then "managed" else "other" end),
-			$key,
-			($paths | join(";"))
-		] | @tsv
-')"
+declared_status=0
+managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" \
+	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")" || declared_status=$?
+if ((declared_status != 0)); then
+	printf 'Error: could not read managed tool declarations from Mise config (exit %s).\n' "$declared_status" >&2
+	exit "$declared_status"
+fi
+if [[ -z "$managed_keys" ]]; then
+	printf 'Error: no tool declarations found in %s.\n' "$DOTFILES_TRACKED_CONFIG" >&2
+	exit 1
+fi
+
+entries="$(printf '%s\n' "$ls_json" | dotfiles_mise_entries_tsv \
+	"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
 
 managed_effective=""
 has_managed=false
@@ -235,11 +119,11 @@ while IFS=$'\t' read -r kind key paths; do
 		printf 'Warning: user Mise definition for %s in %s takes precedence over the dotfiles fragment; leaving it unchanged.\n' "$key" "$paths" >&2
 		continue
 	fi
-	other_token="$(key_token "$key")"
+	other_token="$(dotfiles_key_token "$key")"
 	conflict_key=''
 	while IFS= read -r managed_key; do
 		[[ -n "$managed_key" ]] || continue
-		if [[ "$(key_token "$managed_key")" == "$other_token" ]]; then
+		if [[ "$(dotfiles_key_token "$managed_key")" == "$other_token" ]]; then
 			conflict_key="$managed_key"
 			break
 		fi
@@ -252,7 +136,7 @@ while IFS=$'\t' read -r kind key paths; do
 done <<< "$entries"
 
 if [[ "$has_managed" != true || -z "$managed_effective" ]]; then
-	printf 'Error: no dotfiles-managed tools are active from %s. Check for overriding user configuration.\n' "$mise_config_file" >&2
+	printf 'Error: no dotfiles-managed tools are active from %s. Check for overriding user configuration.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
 	exit 1
 fi
 
@@ -269,9 +153,12 @@ if ((install_status != 0)); then
 	missing_status=0
 	missing_json="$(ls_global_json)" || missing_status=$?
 	if ((missing_status == 0)) && [[ -n "$missing_json" ]]; then
-		missing_list="$(printf '%s\n' "$missing_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
+		missing_list="$(printf '%s\n' "$missing_json" | jq -r \
+			--arg target "$DOTFILES_MISE_CONFIG_FILE" \
+			--arg source "$DOTFILES_TRACKED_CONFIG" \
+			--arg canonical "$canonical_target" '
 			to_entries[]
-			| select([.value[]? | select((.installed? // false) == false and ((.source.path? // "") == $target or (.source.path? // "") == $source))] | length > 0)
+			| select([.value[]? | select((.installed? // false) == false and ((.source.path? // "") == $target or (.source.path? // "") == $source or (.source.path? // "") == $canonical))] | length > 0)
 			| .key
 		' 2>/dev/null || true)"
 	fi
@@ -286,98 +173,321 @@ if ((install_status != 0)); then
 	exit "$install_status"
 fi
 
-post_status=0
-post_json="$(ls_global_json)" || post_status=$?
-if ((post_status != 0)); then
-	printf 'Error: could not verify global Mise tool state after install (exit %s).\n' "$post_status" >&2
-	exit "$post_status"
-fi
+validate_managed_command() {
+	local mise="$1"
+	local workdir="$2"
+	local tool="$3"
+	local version="$4"
+	local install_path="$5"
+	local command="$6"
+	local which_status=0
+	local which_path resolved install_resolved
+	which_path="$("$mise" -C "$workdir" which --tool "$tool@$version" "$command" 2>/dev/null)" || which_status=$?
+	((which_status == 0)) || return 1
+	[[ -n "$which_path" ]] || return 1
+	resolved="$(dotfiles_resolve_path "$which_path" 2>/dev/null || true)"
+	[[ -n "$resolved" ]] || return 1
+	install_resolved="$(dotfiles_canonicalize_path "$install_path" 2>/dev/null || true)"
+	[[ -n "$install_resolved" ]] || return 1
+	dotfiles_path_is_within "$resolved" "$install_resolved" || return 1
+	[[ -f "$resolved" && -x "$resolved" ]]
+}
 
-installed_entries="$(printf '%s\n' "$post_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
-	to_entries[]
-	| .key as $key
-	| .value[]?
-	| select((.installed? // false) == true)
-	| select((.source.path? // "") == $target or (.source.path? // "") == $source)
-	| [$key, (.version // ""), (.install_path // "")] | @tsv
-')"
+repair_error() {
+	local message="$1"
+	local status="${2:-1}"
+	printf 'Error: %s\n' "$message" >&2
+	printf 'The existing installation was left untouched. Check network access and the upstream release, then rerun setup or dotfiles-cli-install; if the release is unavailable, pin a known working version in .config/mise/conf.d/00-dotfiles.toml.\n' >&2
+	exit "$status"
+}
 
-while IFS=$'\t' read -r tool version install_path; do
-	[[ -n "$tool" ]] || continue
-	[[ -n "$install_path" ]] || continue
-	has_binary=false
-	if [[ -d "$install_path" ]] && [[ -n "$(find "$install_path" -type f -perm -100 -print -quit 2>/dev/null)" ]]; then
-		has_binary=true
-	fi
-	if [[ "$has_binary" == true ]]; then
-		continue
-	fi
+repair_managed_tool() {
+	local tool="$1"
+	local version="$2"
+	local install_path="$3"
+	local command="$4"
+	local stage_root="$scratch/repair"
+	local stage_data="$stage_root/data"
+	local stage_state="$stage_root/state"
+	local stage_status=0
+	local stage_which=''
+	local stage_install=''
+	local stage_install_resolved=''
+	local stage_resolved=''
+	local stage_data_resolved=''
+	local real_data_resolved=''
+	local install_resolved=''
+	local real_installs=''
+	local real_installs_resolved=''
+	local rel=''
+	local rel_command=''
+	local real_parent=''
+	local new_path=''
+	local backup_path=''
+	local link=''
+	local target=''
+	local new_target=''
+	local new_command=''
+	local new_resolved=''
+	local new_canonical=''
+
+	rm -rf "$stage_root"
+	mkdir -p "$stage_data" "$stage_state"
 	printf 'Repairing incomplete Mise installation: %s@%s\n' "$tool" "$version" >&2
-	uninstall_status=0
-	"$mise_bin" -C "$scratch" uninstall --yes "$tool@$version" || uninstall_status=$?
-	if ((uninstall_status != 0)); then
-		printf 'Error: failed to remove incomplete Mise installation %s@%s (exit %s).\n' "$tool" "$version" "$uninstall_status" >&2
-		exit "$uninstall_status"
+
+	env MISE_DATA_DIR="$stage_data" MISE_STATE_DIR="$stage_state" \
+		"$mise_bin" -C "$scratch" install "$tool@$version" || stage_status=$?
+	if ((stage_status != 0)); then
+		rm -rf "$stage_root"
+		repair_error "safe repair failed while preparing $tool@$version in isolated staging (exit $stage_status)." "$stage_status"
 	fi
-	repair_status=0
-	"$mise_bin" -C "$scratch" install "$tool" || repair_status=$?
-	if ((repair_status != 0)); then
-		printf 'Error: failed to repair Mise installation %s (exit %s).\n' "$tool" "$repair_status" >&2
-		exit "$repair_status"
+
+	stage_which="$(env MISE_DATA_DIR="$stage_data" MISE_STATE_DIR="$stage_state" \
+		"$mise_bin" -C "$scratch" which --tool "$tool@$version" "$command" 2>/dev/null || true)"
+	if [[ -z "$stage_which" ]]; then
+		rm -rf "$stage_root"
+		repair_error "staged installation of $tool@$version did not provide the expected command $command."
 	fi
-done <<< "$installed_entries"
+
+	stage_data_resolved="$(dotfiles_resolve_path "$stage_data" 2>/dev/null || true)"
+	real_data_resolved="$(dotfiles_resolve_path "$DOTFILES_MISE_DATA_DIR" 2>/dev/null || true)"
+	install_resolved="$(dotfiles_canonicalize_path "$install_path" 2>/dev/null || true)"
+	real_installs="$DOTFILES_MISE_DATA_DIR/installs"
+	real_installs_resolved="$(dotfiles_canonicalize_path "$real_installs" 2>/dev/null || true)"
+	if [[ -z "$install_resolved" || -z "$real_installs_resolved" ]]; then
+		rm -rf "$stage_root"
+		repair_error "could not resolve the managed installation path for $tool@$version."
+	fi
+	case "$install_resolved" in
+		"$real_installs_resolved"/*)
+			rel="${install_resolved#"$real_installs_resolved/"}"
+			;;
+		*)
+			rm -rf "$stage_root"
+			repair_error "managed installation $tool@$version is outside the Mise installations directory; refusing to replace it."
+			;;
+	esac
+	stage_install="$stage_data/installs/$rel"
+	stage_install_resolved="$(dotfiles_resolve_path "$stage_install" 2>/dev/null || true)"
+	stage_resolved="$(dotfiles_resolve_path "$stage_which" 2>/dev/null || true)"
+	if [[ -z "$stage_install_resolved" || -z "$stage_resolved" || ! -f "$stage_resolved" || ! -x "$stage_resolved" ]] || \
+		! dotfiles_path_is_within "$stage_resolved" "$stage_install_resolved"; then
+		rm -rf "$stage_root"
+		repair_error "staged installation of $tool@$version failed verification."
+	fi
+	rel_command="${stage_resolved#"$stage_install_resolved"/}"
+
+	real_parent="${install_path%/*}"
+	if [[ -z "$real_parent" || ! -d "$real_parent" ]]; then
+		rm -rf "$stage_root"
+		repair_error "cannot prepare a replacement next to $install_path."
+	fi
+	new_path="$(mktemp -d "$real_parent/.dotfiles-repair-new.XXXXXX")" || {
+		rm -rf "$stage_root"
+		repair_error "cannot create a staging directory next to $install_path."
+	}
+	if ! cp -pPR "$stage_install/." "$new_path/"; then
+		rm -rf "$new_path" "$stage_root"
+		repair_error "failed to copy the staged installation of $tool@$version."
+	fi
+
+	while IFS= read -r link; do
+		[[ -n "$link" ]] || continue
+		target="$(readlink "$link" 2>/dev/null || true)"
+		[[ -n "$target" ]] || continue
+		new_target=''
+		case "$target" in
+			"$stage_data"/*)
+				new_target="${DOTFILES_MISE_DATA_DIR}${target#"$stage_data"}"
+				;;
+			"$stage_data_resolved"/*)
+				new_target="${real_data_resolved}${target#"$stage_data_resolved"}"
+				;;
+		esac
+		if [[ -n "$new_target" ]]; then
+			if ! ln -sfn "$new_target" "$link"; then
+				rm -rf "$new_path" "$stage_root"
+				repair_error "failed to rewrite staged symlinks for $tool@$version."
+			fi
+		fi
+	done <<< "$(find "$new_path" -type l 2>/dev/null || true)"
+
+	new_command="$new_path/$rel_command"
+	new_resolved="$(dotfiles_resolve_path "$new_command" 2>/dev/null || true)"
+	new_canonical="$(dotfiles_resolve_path "$new_path" 2>/dev/null || true)"
+	if [[ -z "$new_resolved" || -z "$new_canonical" || ! -f "$new_resolved" || ! -x "$new_resolved" ]] || \
+		! dotfiles_path_is_within "$new_resolved" "$new_canonical"; then
+		rm -rf "$new_path" "$stage_root"
+		repair_error "copied replacement for $tool@$version failed verification."
+	fi
+
+	if [[ -e "$install_path" || -L "$install_path" ]]; then
+		backup_path="$(mktemp -d "$real_parent/.dotfiles-repair-backup.XXXXXX")" || {
+			rm -rf "$new_path" "$stage_root"
+			repair_error "cannot create a backup directory next to $install_path."
+		}
+		rmdir "$backup_path" || {
+			rm -rf "$new_path" "$backup_path" "$stage_root"
+			repair_error "cannot prepare a backup path next to $install_path."
+		}
+		if ! mv "$install_path" "$backup_path"; then
+			rm -rf "$new_path" "$stage_root"
+			repair_error "failed to move the broken installation of $tool@$version aside."
+		fi
+	fi
+	if ! mv "$new_path" "$install_path"; then
+		if [[ -n "$backup_path" && ( -e "$backup_path" || -L "$backup_path" ) ]]; then
+			mv "$backup_path" "$install_path" || true
+		fi
+		rm -rf "$new_path" "$stage_root"
+		repair_error "failed to place the repaired installation of $tool@$version."
+	fi
+	new_path=''
+	if validate_managed_command "$mise_bin" "$scratch" "$tool" "$version" "$install_path" "$command"; then
+		if [[ -n "$backup_path" ]]; then
+			rm -rf "$backup_path" || true
+		fi
+		rm -rf "$stage_root"
+		return 0
+	fi
+	rm -rf "$install_path" || true
+	if [[ -e "$install_path" || -L "$install_path" ]]; then
+		rm -rf "$stage_root"
+		repair_error "replacement for $tool@$version failed verification and could not be removed; the previous installation remains at $backup_path."
+	fi
+	if [[ -n "$backup_path" && ( -e "$backup_path" || -L "$backup_path" ) ]]; then
+		mv "$backup_path" "$install_path" || {
+			rm -rf "$stage_root"
+			repair_error "replacement for $tool@$version failed verification and the previous installation could not be restored from $backup_path."
+		}
+	fi
+	rm -rf "$stage_root"
+	repair_error "replacement for $tool@$version failed verification; the previous installation was restored."
+}
 
 reshim_status=0
 "$mise_bin" -C "$scratch" reshim || reshim_status=$?
 if ((reshim_status != 0)); then
-	printf 'Error: failed to rebuild Mise shims (exit %s).\n' "$reshim_status" >&2
+	printf 'Error: failed to rebuild Mise shims (exit %s). Tool installations were left intact.\n' "$reshim_status" >&2
 	exit "$reshim_status"
 fi
 
-seen_binaries=" "
-sweep_status=0
-sweep_json="$(ls_global_json)" || sweep_status=$?
-if ((sweep_status == 0)) && [[ -n "$sweep_json" ]]; then
-	installed_entries="$(printf '%s\n' "$sweep_json" | jq -r --arg target "$mise_config_file" --arg source "$tracked_config" '
-		to_entries[]
-		| .key as $key
-		| .value[]?
-		| select((.installed? // false) == true)
-		| select((.source.path? // "") == $target or (.source.path? // "") == $source)
-		| (.install_path // "")
-	')"
-	seen_paths="$scratch/duplicate-paths.seen"
-	: > "$seen_paths"
-	while IFS= read -r install_path; do
-		[[ -n "$install_path" && -d "$install_path" ]] || continue
-		while IFS= read -r bin_path; do
-			[[ -n "$bin_path" ]] || continue
-			bin_name="${bin_path##*/}"
-			case "$seen_binaries" in
-				*" $bin_name "*) continue ;;
-			esac
-			seen_binaries="${seen_binaries}${bin_name} "
-			old_ifs="$IFS"
-			IFS=:
-			set -f
-			for dir in ${PATH:-}; do
-				[[ -n "$dir" ]] || continue
-				candidate="${dir%/}/$bin_name"
-				case "$candidate" in
-					"$mise_data_dir"|"$mise_data_dir"/*) continue ;;
-				esac
-				if [[ -x "$candidate" && ! -d "$candidate" ]]; then
-					if grep -Fqx -e "$candidate" "$seen_paths"; then
-						continue
-					fi
-					printf '%s\n' "$candidate" >> "$seen_paths"
-					printf 'Warning: duplicate %s found at %s; Mise remains selected. Old copies were left untouched; remove duplicates manually after verifying Mise (see README).\n' "$bin_name" "$candidate" >&2
-				fi
-			done
-			set +f
-			IFS="$old_ifs"
-		done <<< "$(find "$install_path" -type f -perm -100 2>/dev/null || true)"
+verify_active_tools() {
+	local reinstall_needed="$1"
+	local json status tool version install_path command commands_tsv tools_list repaired
+	repaired="$reinstall_needed"
+	status=0
+	json="$(ls_global_json)" || status=$?
+	if ((status != 0)); then
+		printf 'Error: could not verify global Mise tool state after install (exit %s).\n' "$status" >&2
+		exit "$status"
+	fi
+	installed_entries="$(printf '%s\n' "$json" | dotfiles_mise_active_entries_tsv \
+		"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" "$canonical_target")"
+	if [[ -z "$installed_entries" ]]; then
+		printf 'Error: no active dotfiles-managed Mise tools found after install.\n' >&2
+		exit 1
+	fi
+	tools_list="$(printf '%s\n' "$installed_entries" | cut -f1 | sort -u)"
+	missing_effective=''
+	while IFS= read -r managed_key; do
+		[[ -n "$managed_key" ]] || continue
+		if ! grep -Fqx -- "$managed_key" <<< "$tools_list"; then
+			missing_effective="${missing_effective}${managed_key}"$'\n'
+		fi
+	done <<< "$managed_effective"
+	if [[ -n "$missing_effective" ]]; then
+		printf 'Error: required dotfiles-managed tools are not active after install:\n%s' "$missing_effective" >&2
+		printf 'Existing working installations were left untouched. Check for overriding user configuration or rerun setup.\n' >&2
+		exit 1
+	fi
+	status=0
+	commands_tsv="$(dotfiles_mise_expected_commands_tsv "$mise_bin" "$scratch" "$tools_list")" || status=$?
+	if ((status != 0)); then
+		printf 'Error: could not read expected command metadata from Mise registry (exit %s).\n' "$status" >&2
+		exit "$status"
+	fi
+	while IFS=$'\t' read -r tool version install_path; do
+		[[ -n "$tool" ]] || continue
+		command="$(dotfiles_command_for_tool "$tool" "$commands_tsv" || true)"
+		if [[ -z "$command" ]]; then
+			repair_error "could not determine the expected command for managed tool $tool from the Mise registry."
+		fi
+		if validate_managed_command "$mise_bin" "$scratch" "$tool" "$version" "$install_path" "$command"; then
+			continue
+		fi
+		repair_managed_tool "$tool" "$version" "$install_path" "$command"
+		repaired=true
 	done <<< "$installed_entries"
-fi
+	if [[ "$repaired" == true ]]; then
+		status=0
+		"$mise_bin" -C "$scratch" reshim || status=$?
+		if ((status != 0)); then
+			printf 'Error: failed to rebuild Mise shims after repair (exit %s).\n' "$status" >&2
+			exit "$status"
+		fi
+		verify_active_tools false
+		return 0
+	fi
+	VERIFIED_ENTRIES="$installed_entries"
+	VERIFIED_COMMANDS="$commands_tsv"
+	return 0
+}
+
+VERIFIED_COMMANDS=''
+VERIFIED_ENTRIES=''
+verify_active_tools false
+commands_tsv="$VERIFIED_COMMANDS"
+
+while IFS=$'\t' read -r tool version install_path; do
+	[[ -n "$tool" ]] || continue
+	command="$(dotfiles_command_for_tool "$tool" "$commands_tsv" || true)"
+	[[ -n "$command" ]] || repair_error "could not determine the expected command for managed tool $tool from the Mise registry."
+	shim="$DOTFILES_MISE_DATA_DIR/shims/$command"
+	if [[ ! -L "$shim" || ! -x "$shim" ]]; then
+		printf 'Error: Mise shim is missing or not executable for %s: %s\n' "$command" "$shim" >&2
+		printf 'The tool installation was left intact. Recover with: mise reshim (or rerun setup).\n' >&2
+		exit 1
+	fi
+	shim_resolved="$(dotfiles_resolve_path "$shim" 2>/dev/null || true)"
+	mise_resolved="$(dotfiles_resolve_path "$mise_bin" 2>/dev/null || true)"
+	if [[ -z "$shim_resolved" || "$shim_resolved" != "$mise_resolved" ]]; then
+		printf 'Error: Mise shim for %s does not point to the selected Mise executable: %s\n' "$command" "$shim" >&2
+		printf 'The tool installation was left intact. Recover with: mise reshim (or rerun setup).\n' >&2
+		exit 1
+	fi
+done <<< "$VERIFIED_ENTRIES"
+
+seen_commands=" "
+seen_paths="$scratch/duplicate-paths.seen"
+: > "$seen_paths"
+while IFS=$'\t' read -r tool version install_path; do
+	[[ -n "$tool" ]] || continue
+	command="$(dotfiles_command_for_tool "$tool" "$commands_tsv" || true)"
+	[[ -n "$command" ]] || continue
+	case "$seen_commands" in
+		*" $command "*) continue ;;
+	esac
+	seen_commands="${seen_commands}${command} "
+	old_ifs="$IFS"
+	IFS=:
+	set -f
+	for dir in ${PATH:-}; do
+		[[ -n "$dir" ]] || continue
+		candidate="${dir%/}/$command"
+		case "$candidate" in
+			"$DOTFILES_MISE_DATA_DIR"|"$DOTFILES_MISE_DATA_DIR"/*) continue ;;
+		esac
+		if [[ -x "$candidate" && ! -d "$candidate" ]]; then
+			if grep -Fqx -e "$candidate" "$seen_paths"; then
+				continue
+			fi
+			printf '%s\n' "$candidate" >> "$seen_paths"
+			printf 'Warning: duplicate %s found at %s; Mise remains selected. Old copies were left untouched; verify Mise before changing PATH or removing duplicates (see README).\n' "$command" "$candidate" >&2
+		fi
+	done
+	set +f
+	IFS="$old_ifs"
+done <<< "$VERIFIED_ENTRIES"
 
 exit 0

@@ -416,5 +416,258 @@ class SetupConfigTests(unittest.TestCase):
         self.assertEqual((self.home / ".zshrc").read_bytes(), b"original before signal\n")
         self.assertFalse((self.home / ".zshenv").exists())
 
+    def test_profile_marker_tracks_selected_profile(self):
+        marker = self.home / ".local/state/dotfiles/profile"
+        self.run_helper()
+        self.assertEqual(marker.read_text(), "minimal\n")
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+        self.run_helper("--gui")
+        self.assertEqual(marker.read_text(), "full\n")
+        self.run_helper()
+        self.assertEqual(marker.read_text(), "minimal\n")
+
+    def test_full_setup_refuses_unrelated_mise_fragment_without_changes(self):
+        fragment = self.home / ".config/mise/conf.d/00-dotfiles.toml"
+        fragment.parent.mkdir(parents=True)
+        fragment.write_text("foreign fragment\n")
+        result = self.run_helper("--gui", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to replace unrelated existing Mise fragment", result.stderr)
+        self.assertEqual(fragment.read_text(), "foreign fragment\n")
+        self.assertFalse((self.home / ".zshrc").exists())
+        self.assertFalse((self.home / ".local/state/dotfiles").exists())
+
+        fragment.unlink()
+        foreign = self.root / "foreign-mise.toml"
+        foreign.write_text("foreign symlink target\n")
+        fragment.symlink_to(foreign)
+        result = self.run_helper("--gui", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to replace unrelated existing Mise fragment", result.stderr)
+        self.assertTrue(fragment.is_symlink())
+        self.assertEqual(os.readlink(fragment), str(foreign))
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_rollback_removes_owned_links_restores_backups_and_is_idempotent(self):
+        zshrc = self.home / ".zshrc"
+        zshrc.write_bytes(b"original zsh config\n")
+        zshrc.chmod(0o640)
+        external_vimrc = self.root / "external-vimrc"
+        external_vimrc.write_text("external vim config\n")
+        (self.home / ".vimrc").symlink_to(external_vimrc)
+        unrelated = self.home / ".config/zellij/custom.kdl"
+        unrelated.parent.mkdir(parents=True)
+        unrelated.write_text("keep unrelated\n")
+        cargo_bin = self.home / ".cargo/bin"
+        cargo_bin.mkdir(parents=True)
+        cargo_tool = cargo_bin / "cargo"
+        cargo_tool.write_text("#!/bin/sh\necho cargo\n")
+        cargo_tool.chmod(0o755)
+        cargo_config = self.home / ".cargo/config.toml"
+        cargo_config.write_text("[net]\noffline = true\n")
+        project = self.root / "project"
+        project.mkdir()
+        project_files = {
+            "mise.toml": '[tools]\n"aqua:sharkdp/bat" = "0.25.0"\n',
+            "mise.lock": "# lock\n",
+            "rust-toolchain.toml": '[toolchain]\nchannel = "pinned"\n',
+        }
+        for name, content in project_files.items():
+            (project / name).write_text(content)
+
+        self.run_helper("--gui")
+        manifest = self.home / ".local/state/dotfiles/managed-links.tsv"
+        marker = self.home / ".local/state/dotfiles/profile"
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(marker.read_text(), "full\n")
+        self.assertTrue((self.home / ".zshenv").is_symlink())
+        self.assertTrue((self.home / ".local/bin/dotfiles-cli-update").is_symlink())
+        self.assertTrue((self.home / ".config/mise/conf.d/00-dotfiles.toml").is_symlink())
+
+        (self.home / ".zshenv").unlink()
+        (self.home / ".zshenv").write_text("preserve replacement file\n")
+        cli_link = self.home / ".local/bin/dotfiles-cli-update"
+        cli_link.unlink()
+        cli_link.symlink_to(Path("/bin/true"))
+
+        first = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", first.stdout)
+        self.assertEqual(zshrc.read_bytes(), b"original zsh config\n")
+        self.assertEqual(stat.S_IMODE(zshrc.stat().st_mode), 0o640)
+        self.assertFalse(zshrc.is_symlink())
+        self.assertTrue((self.home / ".vimrc").is_symlink())
+        self.assertEqual(os.readlink(self.home / ".vimrc"), str(external_vimrc))
+        self.assertEqual((self.home / ".zshenv").read_text(), "preserve replacement file\n")
+        self.assertTrue(cli_link.is_symlink())
+        self.assertEqual(os.readlink(cli_link), "/bin/true")
+        self.assertFalse((self.home / ".zprofile").exists())
+        self.assertFalse((self.home / ".config/zellij/config.kdl").exists())
+        self.assertFalse((self.home / ".config/mise/conf.d/00-dotfiles.toml").exists())
+        self.assertFalse((self.home / ".config/ghostty/config.ghostty").exists())
+        self.assertFalse(manifest.exists())
+        self.assertFalse(marker.exists())
+        self.assertEqual(unrelated.read_text(), "keep unrelated\n")
+        self.assertEqual(cargo_tool.read_text(), "#!/bin/sh\necho cargo\n")
+        self.assertEqual(cargo_config.read_text(), "[net]\noffline = true\n")
+        for name, content in project_files.items():
+            self.assertEqual((project / name).read_text(), content)
+        backups = list((self.home / ".local/state/dotfiles").glob("dotfiles-setup-*"))
+        self.assertEqual(len(backups), 1)
+
+        snapshot_paths = [
+            zshrc,
+            self.home / ".vimrc",
+            self.home / ".zshenv",
+            cli_link,
+            unrelated,
+        ]
+        before = {
+            path: (
+                os.readlink(path) if path.is_symlink() else path.read_bytes()
+            )
+            for path in snapshot_paths
+        }
+        second = self.run_helper("--rollback")
+        self.assertIn("No managed dotfiles links manifest found", second.stdout)
+        self.assertNotIn("Rollback complete", second.stdout)
+        for path in snapshot_paths:
+            value = os.readlink(path) if path.is_symlink() else path.read_bytes()
+            self.assertEqual(value, before[path])
+
+    def test_rollback_restores_custom_paths_and_backups(self):
+        config_home = self.root / "custom config"
+        state_home = self.root / "custom state"
+        zsh_dir = self.root / "custom zsh"
+        mise_config = self.root / "custom mise"
+        config_home.mkdir()
+        state_home.mkdir()
+        zsh_dir.mkdir()
+        mise_config.mkdir()
+        original = zsh_dir / ".zshrc"
+        original.write_bytes(b"custom original\n")
+        original.chmod(0o600)
+        env = {
+            "XDG_CONFIG_HOME": str(config_home),
+            "XDG_STATE_HOME": str(state_home),
+            "ZDOTDIR": str(zsh_dir),
+            "MISE_CONFIG_DIR": str(mise_config),
+        }
+        self.run_helper("--gui", env=env)
+        self.assertEqual((state_home / "dotfiles/profile").read_text(), "full\n")
+        self.assertTrue((mise_config / "conf.d/00-dotfiles.toml").is_symlink())
+        self.assertTrue(original.is_symlink())
+        self.run_helper("--rollback", env=env)
+        self.assertEqual(original.read_bytes(), b"custom original\n")
+        self.assertEqual(stat.S_IMODE(original.stat().st_mode), 0o600)
+        self.assertFalse((mise_config / "conf.d/00-dotfiles.toml").exists())
+        self.assertFalse((state_home / "dotfiles/profile").exists())
+        self.assertFalse((state_home / "dotfiles/managed-links.tsv").exists())
+
+    def test_rollback_validates_backup_entries_and_preserves_invalid_ones(self):
+        home_phys = self.home.resolve()
+        state_dir = home_phys / ".local/state/dotfiles"
+        state_dir.mkdir(parents=True)
+        targets = {
+            "zshrc": home_phys / ".zshrc",
+            "zshenv": home_phys / ".zshenv",
+            "zprofile": home_phys / ".zprofile",
+            "vimrc": home_phys / ".vimrc",
+            "mise": home_phys / ".config/mise/conf.d/00-dotfiles.toml",
+        }
+        for name, target in targets.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = ROOT / {
+                "zshrc": ".zshrc",
+                "zshenv": ".zshenv",
+                "zprofile": ".zprofile",
+                "vimrc": "nvim/init.vim",
+                "mise": ".config/mise/conf.d/00-dotfiles.toml",
+            }[name]
+            target.symlink_to(source)
+        manifest = state_dir / "managed-links.tsv"
+        manifest.write_text("\n".join(str(target) for target in targets.values()) + "\n")
+        (state_dir / "profile").write_text("full\n")
+
+        (self.home / ".vimrc").unlink()
+        (self.home / ".vimrc").write_text("preserve current file\n")
+        backup_dir = state_dir / "dotfiles-setup-20260101-000000.abcdefgh"
+        originals = backup_dir / "originals"
+        valid = originals / str(targets["zshrc"]).lstrip("/")
+        valid.parent.mkdir(parents=True)
+        valid.write_bytes(b"valid restore\n")
+        invalid_mode = originals / str(targets["zshenv"]).lstrip("/")
+        invalid_mode.write_text("bad mode\n")
+        traversal = backup_dir / "outside-backup"
+        traversal.write_text("traversal\n")
+        (originals / str(targets["zprofile"]).lstrip("/")).mkdir(parents=True)
+        (originals / str(targets["zprofile"]).lstrip("/") / "nested").write_text("nested\n")
+        unmanaged = originals / "unmanaged-file"
+        unmanaged.write_text("unmanaged\n")
+        backup_dir_other = state_dir / "dotfiles-setup-20260102-000000.abcdefgh"
+        backup_dir_other.mkdir(parents=True)
+        (backup_dir_other / "manifest.tsv").write_text(
+            f"{targets['zshrc']}\t{backup_dir_other}/originals/missing\t640\t\n"
+            f"{targets['zshenv']}\t{backup_dir_other}/originals/../../outside-backup\t640\t\n"
+            f"{targets['zprofile']}\t{backup_dir_other}/originals/not-a-file\t644\t\n"
+            f"{targets['vimrc']}\t{backup_dir_other}/originals/vimrc\t644\t\n"
+            f"{unmanaged}\t{backup_dir_other}/originals/unmanaged-file\t644\t\n"
+            f"{targets['mise']}\t{backup_dir_other}/originals/mise\textra\t644\t\n"
+        )
+        (backup_dir / "manifest.tsv").write_text(
+            f"{targets['zshrc']}\t{valid}\t640\t\n"
+            f"{targets['zshenv']}\t{invalid_mode}\tnot-a-mode\t\n"
+            f"{targets['zprofile']}\t{originals / str(targets['zprofile']).lstrip('/')}\t644\t\n"
+        )
+        (backup_dir_other / "originals").mkdir()
+        other_valid = backup_dir_other / "originals/vimrc"
+        other_valid.write_text("should not restore over current file\n")
+        (backup_dir_other / "originals/not-a-file").mkdir()
+
+        result = self.run_helper("--rollback")
+        self.assertEqual(targets["zshrc"].read_text(), "valid restore\n")
+        self.assertEqual(stat.S_IMODE(targets["zshrc"].stat().st_mode), 0o640)
+        self.assertFalse(targets["zshenv"].exists())
+        self.assertFalse(targets["zprofile"].exists())
+        self.assertEqual(targets["vimrc"].read_text(), "preserve current file\n")
+        self.assertFalse(targets["mise"].exists() or targets["mise"].is_symlink())
+        self.assertEqual(unmanaged.read_text(), "unmanaged\n")
+        self.assertTrue(invalid_mode.is_file())
+        self.assertTrue(traversal.is_file())
+        self.assertTrue((originals / str(targets["zprofile"]).lstrip("/")).is_dir())
+        self.assertTrue(other_valid.is_file())
+        self.assertIn("invalid recorded mode", result.stderr)
+        self.assertFalse(manifest.exists())
+        self.assertFalse((state_dir / "profile").exists())
+
+    def test_rollback_failure_retains_managed_state_for_retry(self):
+        self.run_helper("--gui")
+        manifest = self.home / ".local/state/dotfiles/managed-links.tsv"
+        marker = self.home / ".local/state/dotfiles/profile"
+        shim_dir = self.root / "rollback failure"
+        shim_dir.mkdir()
+        real_rm = shutil.which("rm")
+        (shim_dir / "rm").write_text(
+            "#!/bin/sh\n"
+            'case "$1" in "-f") exit 77;; esac\n'
+            f"exec {shlex.quote(real_rm)} \"$@\"\n"
+        )
+        (shim_dir / "rm").chmod(0o755)
+        result = self.run_helper(
+            "--rollback",
+            env={"PATH": str(shim_dir) + os.pathsep + self.env["PATH"]},
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rollback encountered failures", result.stderr)
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(marker.read_text(), "full\n")
+        self.assertTrue((self.home / ".zshrc").is_symlink())
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertFalse(manifest.exists())
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.home / ".zshrc").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

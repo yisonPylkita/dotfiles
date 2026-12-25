@@ -60,6 +60,13 @@ export DEBIAN_FRONTEND=noninteractive
 
 RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
+OPTIONAL_FAILURE_LABELS=()
+OPTIONAL_FAILURE_RETRIES=()
+
+record_optional_failure() {
+	OPTIONAL_FAILURE_LABELS+=("$1")
+	OPTIONAL_FAILURE_RETRIES+=("$2")
+}
 
 get_system_type() {
 	if [[ $(uname) == "Darwin" ]]; then
@@ -441,7 +448,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
 			neovim fzf git-lfs python node fnm direnv uv \
-			cargo-binstall opencode
+			cargo-binstall
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
 		echo "${BLUE}Ensuring Mise${RESTORE}"
@@ -490,9 +497,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 			npm install --global "$1"
 		fi
 	}
-	if [[ $SYSTEM_TYPE == U* ]] && ! command -v opencode >/dev/null 2>&1; then
-		ensure_npm_global @opencode/cli
-	fi
 
 	if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
 		echo "${BLUE}Installing uv through pipx${RESTORE}"
@@ -564,11 +568,53 @@ else
 fi
 
 if [[ "$GUI_SETUP" == true ]]; then
-	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
-	bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup"
 	echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
 	export DOTFILES_MISE_BIN="$MISE_BIN"
-	"$DOTFILES_DIR/bin/dotfiles-cli-install"
+	cli_status=0
+	"$DOTFILES_DIR/bin/dotfiles-cli-install" || cli_status=$?
+	if ((cli_status != 0)); then
+		printf 'Error: required Mise-managed CLI provisioning failed (exit %s).\n' "$cli_status" >&2
+		exit "$cli_status"
+	fi
+	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
+	opencode_install_status=0
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		opencode_install_retry='brew install opencode'
+	else
+		opencode_install_retry='npm install --global @opencode/cli'
+	fi
+	if ! command -v opencode >/dev/null 2>&1; then
+		if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+			"$BREW_BIN" install opencode || opencode_install_status=$?
+		else
+			ensure_npm_global @opencode/cli || opencode_install_status=$?
+		fi
+	fi
+	opencode_setup_retry="bash \"$DOTFILES_DIR/bin/dotfiles-opencode-setup\""
+	if ((opencode_install_status != 0)); then
+		if command -v opencode >/dev/null 2>&1; then
+			record_optional_failure "OpenCode CLI installation" "$opencode_install_retry"
+			opencode_setup_status=0
+			bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup" || opencode_setup_status=$?
+			if ((opencode_setup_status != 0)); then
+				record_optional_failure "OpenCode browser tools setup" "$opencode_setup_retry"
+			fi
+		else
+			record_optional_failure \
+				"OpenCode CLI installation and browser tools setup" \
+				"$opencode_install_retry && $opencode_setup_retry"
+		fi
+	elif command -v opencode >/dev/null 2>&1; then
+		opencode_setup_status=0
+		bash "$DOTFILES_DIR/bin/dotfiles-opencode-setup" || opencode_setup_status=$?
+		if ((opencode_setup_status != 0)); then
+			record_optional_failure "OpenCode browser tools setup" "$opencode_setup_retry"
+		fi
+	else
+		record_optional_failure \
+			"OpenCode CLI installation" \
+			"$opencode_install_retry && $opencode_setup_retry"
+	fi
 fi
 
 if [[ "$GUI_SETUP" == true ]] && [[ $SYSTEM_TYPE == U* ]]; then
@@ -659,6 +705,19 @@ if [[ "$SSH_BOOTSTRAP_NEEDED" == "true" && "$SSH_WAS_AVAILABLE" == "false" ]]; t
 	echo "${BLUE}  ➡️  Add it to GitHub: https://github.com/settings/ssh/new${RESTORE}"
 	echo "${BLUE}  🔗 Or manage all keys at:  https://github.com/settings/keys${RESTORE}"
 	echo "${BLUE}============================================${RESTORE}"
+fi
+
+if (( ${#OPTIONAL_FAILURE_LABELS[@]} > 0 )); then
+	{
+		printf '\n%sCore setup completed, but optional steps failed:%s\n' "$BLUE" "$RESTORE"
+		for ((failure_index = 0; failure_index < ${#OPTIONAL_FAILURE_LABELS[@]}; failure_index++)); do
+			printf '  - %s\n    Retry: %s\n' \
+				"${OPTIONAL_FAILURE_LABELS[$failure_index]}" \
+				"${OPTIONAL_FAILURE_RETRIES[$failure_index]}"
+		done
+		printf 'Fix the failed optional step(s) and run the retry command(s) above.\n'
+	} >&2
+	exit 1
 fi
 
 echo "${BLUE}All done. Type 'zsh' to launch your shell.${RESTORE}"

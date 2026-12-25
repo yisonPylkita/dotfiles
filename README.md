@@ -47,28 +47,34 @@ Mise itself is installed from a maintained prebuilt source and reused when a com
 - **macOS:** Homebrew's bottle with `brew install --force-bottle mise` (or `brew upgrade --force-bottle mise` when an older formula is present). `--force-bottle` refuses a silent source build if no bottle exists. Mise itself updates with `brew upgrade mise` or the normal OS update in `sau` (`brew update && brew upgrade`).
 - **Ubuntu 26.04:** the official signed Mise APT repository `https://mise.jdx.dev/deb stable main`, using `/etc/apt/keyrings/mise-archive-keyring.asc` verified against the pinned SHA-256 of the official key and a matching `/etc/apt/sources.list.d/mise.list`. Repository setup and key installation are skipped when matching files already exist, and the package is never force-reinstalled. Mise itself updates with `sudo apt update && sudo apt install --only-upgrade mise` or the normal OS update in `sau` (`sudo apt update && sudo apt upgrade --yes`).
 
-Setup runs `dotfiles-cli-install`, which calls `mise install` in a temporary isolated global scope for only the dotfiles-managed tools in the fragment. It uses Mise's state rather than `command -v` (which may find an old Cargo copy). Rerunning setup reports already-installed tools without downloading or replacing good binaries, rebuilds missing shims with `mise reshim`, and repairs only a broken installation whose executable is missing before continuing. If an upstream asset is temporarily missing, Mise fails with a nonzero status, existing working installations are kept, the missing tool is reported, and the error explains how to pin a known working release in the fragment. There is no silent downgrade.
+Setup runs `dotfiles-cli-install`, which calls `mise install` in a temporary isolated global scope for only the dotfiles-managed tools in the fragment. It uses Mise's state rather than `command -v` (which may find an old Cargo copy), reads the fragment through Mise's JSON config output instead of parsing TOML with AWK, and derives each expected executable name from the Mise registry (for example `aqua:BurntSushi/ripgrep` provides `rg`). Rerunning setup reports already-installed tools without downloading or replacing good binaries and rebuilds missing shims with `mise reshim` first. It repairs only a genuinely broken managed installation: the replacement is prepared in an isolated temporary Mise data/state directory, validated with `mise which --tool`, copied next to the existing installation, symlinks are rewritten back to the real data directory, the old directory is moved aside as a backup, and the replacement is verified before the backup is discarded. A failed download, registry lookup, or verification leaves or restores the previous installation and prints recovery guidance. The helper never asks Mise to force-reinstall in place, because that deletes the existing installation directory before a failed download can complete. If an upstream asset is temporarily missing, Mise fails with a nonzero status, existing working installations are kept, the missing tool is reported, and the error explains how to pin a known working release in the fragment. There is no silent downgrade.
+
+The Mise discovery, compatibility, directory, path, managed-tool selection, and registry-command helpers live in `bin/dotfiles-mise-lib.sh` and are shared by `dotfiles-cli-install` and `dotfiles-cli-update`. `new.bash` keeps a small bootstrap copy of the Mise discovery/version check because it must locate or install Mise before a dotfiles checkout may exist (including when streamed from the remote setup URL); after setup links the checkout, the helpers use the shared library.
 
 ### Migration for an existing checkout
 
-Update the checkout (or merge the migration branch), then rerun full setup:
+**Fresh machine (no checkout or dotfiles symlinks yet):** clone or copy this repository, then run full setup from it:
+
+```sh
+git clone https://github.com/yisonPylkita/dotfiles ~/dotfiles
+cd ~/dotfiles
+bash ./new.bash --gui
+```
+
+**Already-symlinked checkout:** if your home configuration already links to an existing `~/dotfiles` checkout (tracked in `$XDG_STATE_HOME/dotfiles/managed-links.tsv`), update that checkout in place or merge the migration branch into it, then rerun full setup from the same path:
 
 ```sh
 cd ~/dotfiles
 git status
+git pull --ff-only
 bash ./new.bash --gui
 ```
 
-Existing Cargo-installed binaries and Cargo metadata are left untouched. `.zshenv` and `.zprofile` put Mise shims ahead of `~/.cargo/bin` when Mise is present, and `.zshrc` runs `mise activate zsh` once before Starship initialization and the `lsd` alias check. Interactive shells use the actual installed tool directories; noninteractive/login shells use shims; rustup's `cargo`/`rustc` proxies and other Cargo-installed tools remain available; minimal shells without Mise are unchanged. Starship initialization refuses to invoke a shim for a missing project pin, so opening a shell does not download tools.
+Keep setup pointed at the checkout that owns the existing symlinks. A linked Git worktree is useful for developing and isolating tests, but running setup from a different worktree path would redirect home configuration links to that worktree; the Mise fragment step refuses to replace a foreign or differently-targeted existing fragment. Merge the tested commit into the existing checkout path and rerun setup there instead. The live macOS and Ubuntu harnesses also use isolated HOME/XDG directories so they can test a worktree without touching home links.
 
-Setup warns about duplicate old copies found on `PATH`. They are intentionally preserved so you can verify Mise first. Optional cleanup after verification:
+Existing Cargo-installed binaries, Cargo metadata, and project pins are left untouched. `.zshenv` and `.zprofile` put Mise shims ahead of `~/.cargo/bin` when Mise is present, and `.zshrc` runs `mise activate zsh` once before Starship initialization and the `lsd` alias check. Interactive shells use the actual installed tool directories; noninteractive/login shells use shims; rustup's `cargo`/`rustc` proxies and other Cargo-installed tools remain available; minimal shells without Mise are unchanged. Starship initialization refuses to invoke a shim for a missing project pin, so opening a shell does not download tools.
 
-```sh
-rm -f ~/.cargo/bin/starship ~/.cargo/bin/rg ~/.cargo/bin/lsd \
-  ~/.cargo/bin/bat ~/.cargo/bin/gitui ~/.cargo/bin/zellij
-```
-
-The obsolete Python `cargo-binstall-latest` resolver and its link are retired; setup unlinks only stale symlinks that are both recorded in the dotfiles managed-links manifest and point into this checkout. User files and unrelated symlinks are untouched. `cargo-binstall` itself remains available on the full profile as an explicit exception and is not uninstalled. For a future crate without upstream release assets, opt in manually with:
+Setup warns about duplicate old copies found on `PATH`. They are intentionally preserved so you can verify Mise first; setup and rollback never remove Cargo files. The obsolete Python `cargo-binstall-latest` resolver and its link are retired; setup unlinks only stale symlinks that are both recorded in the dotfiles managed-links manifest and point into this checkout. User files and unrelated symlinks are untouched. `cargo-binstall` itself remains available on the full profile as an explicit exception and is not uninstalled. For a future crate without upstream release assets, opt in manually with:
 
 ```sh
 cargo-binstall --no-confirm --disable-strategies compile CRATE
@@ -76,17 +82,26 @@ cargo-binstall --no-confirm --disable-strategies compile CRATE
 
 `--disable-strategies compile` forbids local compilation, but `cargo-binstall` may still choose a prebuilt artifact from the third-party cargo-quickinstall build cache if the crate authors do not publish a matching asset. That cache is built by a separate project, not by the crate authors, so using that command is a trust decision; to require author-published artifacts only, also disable `quick-install` (`--disable-strategies compile,quick-install`) or configure `cargo.binstall_quickinstall = false`. This exception is never used for the six managed CLIs.
 
-To roll back the migration, keep the old Cargo binaries (they were never removed), remove the fragment link, and uninstall the Mise-managed copies:
+### Safe migration rollback
+
+Use `setup-config.sh --rollback` instead of deleting tool installations or Cargo copies. It works with the same `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `ZDOTDIR`, and absolute `MISE_CONFIG_DIR`/`MISE_DATA_DIR` settings as setup:
 
 ```sh
-rm -f ~/.config/mise/conf.d/00-dotfiles.toml
-mise uninstall --all \
-  "aqua:starship/starship" "aqua:BurntSushi/ripgrep" "aqua:lsd-rs/lsd" \
-  "aqua:sharkdp/bat" "aqua:gitui-org/gitui" "aqua:zellij-org/zellij"
-mise reshim
+cd ~/dotfiles
+bash ./setup-config.sh --rollback
 ```
 
-Restore any conflicting file that setup moved into `~/.local/state/dotfiles/dotfiles-setup-*/originals/` (see `manifest.tsv`) if you want that original configuration back. Mise itself can remain installed or be removed with the package manager. Shell files can be restored from the same backup manifest.
+Rollback validates each managed entry before acting: it removes only symlinks recorded in `managed-links.tsv` whose target still exactly matches the owning repository source (or an obsolete managed link whose missing target points into this checkout), preserves regular files and foreign symlinks with warnings, and restores backups only when the backup manifest path stays under the matching `originals/` directory, the recorded mode is valid, and the destination is still absent. It removes `profile` and `managed-links.tsv` only after all removals and restorations succeed; failures retain that state for a retry. It never uninstalls Mise tools or packages and never deletes Cargo files, so project pins, unrelated configuration, and existing Cargo binaries remain intact. The command is idempotent, and a second `--rollback` run is a safe no-op. Backup directories under `$XDG_STATE_HOME/dotfiles/dotfiles-setup-*` remain available for inspecting originals.
+
+After rollback, open a fresh interactive shell or run `hash -r`, then check which binaries and configuration are selected:
+
+```sh
+command -v starship rg lsd bat gitui zellij cargo rustc
+mise config ls
+git -C ~/dotfiles status
+```
+
+The Mise fragment link is gone and `mise config ls` should no longer list `00-dotfiles.toml`. Mise itself and its downloaded tool directories are intentionally left installed by rollback; if your restored shell configuration or custom `PATH` still picks up Mise shims, either keep that behavior intentionally or remove/reorder it yourself after verifying the resolution above. Existing Cargo copies and rustup proxies remain available wherever your restored shell configuration puts `~/.cargo/bin` on `PATH`. Run `bash ./new.bash --gui` (or `setup-config.sh --gui` and `dotfiles-cli-install`) to adopt the migrated configuration again.
 
 ## Daily commands
 
@@ -103,7 +118,7 @@ Run these from any directory, including a repository with its own `mise.toml`, l
 | `dotfiles-cli-update [--dry-run]` / `dotfiles-rustup-update` | The underlying scripts used by the shell functions; they work without an interactive shell hook. |
 | `dotfiles-rust-update [all\|tools]` | Thin compatibility wrapper: `all` runs stable Rust then CLI updates, `tools` runs only the CLI update. |
 
-On a minimal machine the developer helper scripts are not linked, so `update_rust` and `update_tools` (and their compatibility wrappers) skip cleanly and `sau` only does the configured OS update. On a full profile, a missing dependency such as Mise or rustup is reported with a nonzero status instead of being hidden. `sau` never reports success unconditionally. No background schedule exists; updates happen only when you invoke these commands or setup.
+Setup records the selected profile in `$XDG_STATE_HOME/dotfiles/profile` (`full` or `minimal`, mode `0600`), and the shell wrappers fall back to the legacy `managed-links.tsv` manifest when that marker is absent. On a minimal machine the developer helper scripts are not linked, so `update_rust` and `update_tools` (and their compatibility wrappers) skip cleanly and `sau` only does the configured OS update. On a full profile the wrappers call the owned `~/.local/bin/...` helper only after validating that it is an executable, dotfiles-owned symlink; a missing, broken, non-executable, or foreign helper is reported with a nonzero status instead of silently skipping. Missing Mise, missing or incompatible Mise configuration, and missing rustup are likewise reported with nonzero statuses from the underlying scripts. `sau` preserves command order (OS update, stable Rust update, then CLI update), stops on the first failure, and never reports success unconditionally. No background schedule exists; updates happen only when you invoke these commands or setup.
 
 The CLI updater derives the dotfiles-managed tool set from the source path recorded in Mise's global state, so there is no second hard-coded list. To add another tool, edit `.config/mise/conf.d/00-dotfiles.toml` and rerun setup:
 
@@ -126,18 +141,30 @@ To pin a tool, replace `latest` with an exact release and rerun setup or `dotfil
 "aqua:gitui-org/gitui" = "0.28.1"
 ```
 
-Exact pins are left alone by `update_tools` and are not subject to the release-age filter; `update_tools` never downgrades a pinned tool. If a release asset is temporarily missing, setup exits nonzero without deleting a working installation, names the missing tool, and tells you to pin a known working release and rerun setup. Repairing a locally missing executable removes and reinstalls only that broken tool; healthy tools are not touched.
+Exact pins are left alone by `update_tools` and are not subject to the release-age filter; `update_tools` never downgrades a pinned tool. If a release asset is temporarily missing, setup exits nonzero without deleting a working installation, names the missing tool, and tells you to pin a known working release and rerun setup. Repairing a locally missing executable uses staged replacement and restores the previous directory on any failure; healthy tools are not touched and missing shims are repaired with `mise reshim` without reinstalling tools.
 
-## Running the Ubuntu 26.04 ARM64 live harness
+### Optional OpenCode setup failures
+
+Core Mise-managed CLI provisioning runs independently before the optional OpenCode CLI installation and browser setup. If installing OpenCode or configuring its MCP entry fails, setup continues the remaining independent steps (for example fzf integration, shell selection checks, Nerd Font setup, and local setup hooks), then exits nonzero with an actionable summary listing each failed optional step and a retry command. A required Mise CLI provisioning failure still stops setup with its nonzero status before OpenCode setup begins.
+
+## Running the live harnesses
 
 The deterministic test suite and CI-equivalent lint checks are:
 
 ```sh
 python3 -m unittest discover -s tests -v
-shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-rustup-update bin/dotfiles-rust-update bin/dotfiles-ai-build bin/rustup-report tests/run-ubuntu-arm64-lima.sh tests/ubuntu-arm64-live.sh
+shellcheck -x new.bash setup-config.sh bin/dotfiles-cli-install bin/dotfiles-cli-update bin/dotfiles-mise-lib.sh bin/dotfiles-rustup-update bin/dotfiles-rust-update bin/dotfiles-ai-build bin/rustup-report tests/live-common.sh tests/run-macos-arm64-live.sh tests/run-ubuntu-arm64-lima.sh tests/ubuntu-arm64-live.sh
 ruff check tests
 git diff --check
 ```
+
+The native macOS ARM64 harness runs real `setup-config.sh`, real Mise download/install, the six native ARM64 tools, shell startup and Starship initialization, installed and missing project pins, CLI update dry-run, missing-shim and staged broken-binary repair, and rollback twice in isolated temporary HOME/XDG directories with a copied checkout. It never modifies your real home, Homebrew installation, login shell, fonts, or system packages. Requirements are Apple Silicon macOS, `zsh`, `jq`, `python3`, network access, and a compatible Mise binary (auto-detected or set `MISE_BIN`):
+
+```sh
+EVIDENCE_DIR=/tmp/dotfiles-macos-evidence tests/run-macos-arm64-live.sh
+```
+
+It writes logs and snapshots to `EVIDENCE_DIR` outside the checkout (defaults to a temporary directory) and removes only its own temporary root unless `KEEP_TMP=1`. The macOS harness uses an isolated rustup proxy fixture to verify shell proxy resolution and `PATH` ordering without mutating your Cargo installation; real rustup proxies are exercised by the Ubuntu harness. Exclusions are recorded in the evidence directory: it does not run Homebrew/apt bootstrap, login-shell changes, font installation, or system package upgrades.
 
 The reproducible live Ubuntu 26.04 LTS ARM64 entry point uses a temporary native Apple Virtualization VM through Lima and never mounts the host home, Docker socket, or credentials:
 
@@ -145,7 +172,7 @@ The reproducible live Ubuntu 26.04 LTS ARM64 entry point uses a temporary native
 LIMACTL=/path/to/limactl EVIDENCE_DIR=/tmp/dotfiles-evidence tests/run-ubuntu-arm64-lima.sh
 ```
 
-It copies the working tree (including new files, excluding Git metadata, caches, and secrets) into the guest, verifies Ubuntu 26.04 ARM64, installs guest prerequisites, creates ordinary non-root `dotmin` and `dotfull` users with guest-only passwordless sudo, and exercises the real bootstrap, Mise provisioning, six native CLIs, link creation, shell startup, project isolation, updates, isolated upgrade fixture, missing-tool repair, and reruns twice for each profile. It deletes only the disposable VM/profile and temp root unless `KEEP_VM=1`; shared Lima image caches are not pruned. Clearly labeled exclusions: no real system-wide `sau` upgrade is run in the guest (deterministic tests stub OS updates and assert ordering), and the unrelated OpenCode CLI is fixture-isolated in the full bootstrap because its current npm CLI returns HTTP 500 for `mcp list`/`debug config` in this environment. Mise, downloads, the six binaries, architecture, and the CLI updater are never mocked in live tests.
+It copies the working tree (including new files, excluding Git metadata, caches, and secrets) into the guest, verifies Ubuntu 26.04 ARM64, installs guest prerequisites, creates ordinary non-root `dotmin` and `dotfull` users with guest-only passwordless sudo, and exercises the real bootstrap, Mise provisioning, six native CLIs, link creation, shell startup, installed and missing project pins, parent-working-directory shell tests, actual Starship initialization, `la`, `PATH` ordering, rustup proxies, project isolation, updates, isolated upgrade fixture, missing-shim and broken-tool repair, and reruns twice for each profile. The guest script requires `DOTFILES_LIVE_DISPOSABLE=1` (the Lima runner passes it), refuses to reuse or delete existing test users, and deletes only the disposable VM/profile and its temp root unless `KEEP_VM=1`; provided evidence is copied outside the checkout. Shared shell assertions live in `tests/live-common.sh`. Clearly labeled exclusions: no real system-wide `sau` upgrade is run in the guest (deterministic tests stub OS updates and assert ordering), and the unrelated OpenCode CLI is fixture-isolated in the full bootstrap because its current npm CLI returns HTTP 500 for `mcp list`/`debug config` in this environment. Mise, downloads, the six binaries, architecture, and the CLI updater are never mocked in live tests.
 
 ## Other managed configuration
 
@@ -194,7 +221,7 @@ documentation](https://api-docs.deepseek.com/quick_start/pricing).
 
 Managed files are linked individually to this checkout, so unrelated files in configuration directories remain in place. Keep the checkout at its installed location, or rerun setup after moving it. Zsh paths follow `ZDOTDIR`, and XDG configuration links follow `XDG_CONFIG_HOME`; absolute `MISE_CONFIG_DIR` is respected for the Mise fragment, and relative XDG paths fall back to the safe defaults.
 
-A conflicting file or file symlink is moved into a private, timestamped backup under `~/.local/state/dotfiles` or `$XDG_STATE_HOME/dotfiles`; directory targets are refused. `manifest.tsv` records the original path, backup path, and original permission mode. Paths under `originals/` mirror their original locations. To restore an entry, remove its installed symlink, move the backup to its original path, and apply its recorded mode with `chmod` when present. Existing private overrides are copied into `private/`. Failed setup rolls back its changes; if restoration also fails, the backup is retained and its path is printed. Links to repository files that setup no longer provides are pruned on the next run. The current set is tracked in `~/.local/state/dotfiles/managed-links.tsv` or `$XDG_STATE_HOME/dotfiles/managed-links.tsv`.
+A conflicting file or file symlink is moved into a private, timestamped backup under `~/.local/state/dotfiles` or `$XDG_STATE_HOME/dotfiles`; directory targets are refused, and full setup refuses to replace an unrelated existing Mise fragment. `manifest.tsv` records the original path, backup path, and original permission mode. Paths under `originals/` mirror their original locations. `setup-config.sh --rollback` safely validates and restores these entries and removes only verified owned links; to restore a single entry manually, remove its installed symlink, move the backup to its original path, and apply its recorded mode with `chmod` when present. Existing private overrides are copied into `private/`. Failed setup rolls back its changes; if restoration also fails, the backup is retained and its path is printed. Links to repository files that setup no longer provides are pruned on the next run. The current set is tracked in `~/.local/state/dotfiles/managed-links.tsv` or `$XDG_STATE_HOME/dotfiles/managed-links.tsv`, and the selected profile in the adjacent `profile` marker.
 
 The setup creates empty private `~/.zsh_local` and `~/.zshenv_local` files and `~/.config/dotfiles/setup.local.bash` when they are missing. It sources the hook after shared installs on every run.
 

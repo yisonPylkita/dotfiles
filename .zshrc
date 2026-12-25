@@ -101,18 +101,90 @@ if [[ -z "${EDITOR:-}" ]]; then
 	export EDITOR="$(get_preferred_editor)"
 fi
 
-update_rust() {
-	if ! command -v dotfiles-rustup-update >/dev/null 2>&1; then
+_dotfiles_profile_mode() {
+	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+	local state_dir marker manifest marker_value home_phys
+	if [[ "$state_home" != /* ]]; then
+		state_home="$HOME/.local/state"
+	fi
+	state_dir="$state_home/dotfiles"
+	marker="$state_dir/profile"
+	if [[ -r "$marker" ]]; then
+		marker_value=''
+		IFS= read -r marker_value < "$marker" || true
+		case "$marker_value" in
+			full|minimal)
+				printf '%s\n' "$marker_value"
+				return 0
+				;;
+		esac
+	fi
+	manifest="$state_dir/managed-links.tsv"
+	if [[ -r "$manifest" ]]; then
+		home_phys="$(cd -P "$HOME" 2>/dev/null && pwd -P)"
+		if [[ -n "$home_phys" ]] && {
+			grep -Fqx -- "$home_phys/.local/bin/dotfiles-cli-update" "$manifest" 2>/dev/null ||
+				grep -Fqx -- "$home_phys/.local/bin/dotfiles-rustup-update" "$manifest" 2>/dev/null
+		}; then
+			printf 'full\n'
+			return 0
+		fi
+		printf 'minimal\n'
 		return 0
 	fi
-	dotfiles-rustup-update
+	printf 'minimal\n'
+}
+
+_dotfiles_owned_helper() {
+	local helper_path="$1"
+	local name="$2"
+	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+	local manifest home_phys target
+	if [[ "$state_home" != /* ]]; then
+		state_home="$HOME/.local/state"
+	fi
+	manifest="$state_home/dotfiles/managed-links.tsv"
+	[[ -L "$helper_path" && -f "$helper_path" && -x "$helper_path" ]] || return 1
+	target="$(readlink "$helper_path" 2>/dev/null || true)"
+	[[ "$target" == /* ]] || return 1
+	case "$target" in
+		*/bin/"$name") ;;
+		*) return 1 ;;
+	esac
+	if [[ -r "$manifest" ]]; then
+		home_phys="$(cd -P "$HOME" 2>/dev/null && pwd -P)"
+		[[ -n "$home_phys" ]] || return 1
+		grep -Fqx -- "$home_phys/.local/bin/$name" "$manifest" 2>/dev/null || return 1
+	fi
+	return 0
+}
+
+update_rust() {
+	local mode helper
+	mode="$(_dotfiles_profile_mode)"
+	if [[ "$mode" != full ]]; then
+		return 0
+	fi
+	helper="$HOME/.local/bin/dotfiles-rustup-update"
+	if ! _dotfiles_owned_helper "$helper" dotfiles-rustup-update; then
+		printf 'Error: full dotfiles profile helper is missing, broken, or not executable: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
+		return 1
+	fi
+	"$helper"
 }
 
 update_tools() {
-	if ! command -v dotfiles-cli-update >/dev/null 2>&1; then
+	local mode helper
+	mode="$(_dotfiles_profile_mode)"
+	if [[ "$mode" != full ]]; then
 		return 0
 	fi
-	dotfiles-cli-update "$@"
+	helper="$HOME/.local/bin/dotfiles-cli-update"
+	if ! _dotfiles_owned_helper "$helper" dotfiles-cli-update; then
+		printf 'Error: full dotfiles profile helper is missing, broken, or not executable: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
+		return 1
+	fi
+	"$helper" "$@"
 }
 
 update_rust_tools() {

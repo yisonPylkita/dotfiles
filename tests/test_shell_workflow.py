@@ -35,6 +35,9 @@ class ZshWorkflowTests(unittest.TestCase):
                 (self.sysbin / name).symlink_to(os.path.realpath(source))
         self.log = self.root / "order.log"
         self.base_path = os.pathsep.join([str(self.stub_dir), str(self.sysbin)])
+        self.state_dir = self.home / ".local/state/dotfiles"
+        self.local_bin = self.home / ".local/bin"
+        self.checkout_bin = self.root / "checkout/bin"
 
     def tearDown(self):
         self.temp.cleanup()
@@ -44,6 +47,28 @@ class ZshWorkflowTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
         return path
+
+    def set_profile_marker(self, value):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "profile").write_text(value + "\n")
+
+    def install_owned_helper(self, name, body):
+        self.checkout_bin.mkdir(parents=True, exist_ok=True)
+        target = self.checkout_bin / name
+        target.write_text("#!/bin/sh\n" + body + "\n")
+        target.chmod(0o755)
+        self.local_bin.mkdir(parents=True, exist_ok=True)
+        link = self.local_bin / name
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        link.symlink_to(target)
+        return link, target
+
+    def write_manifest(self, names):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        home_phys = self.home.resolve()
+        lines = [str(home_phys / ".local/bin" / name) for name in names]
+        (self.state_dir / "managed-links.tsv").write_text("\n".join(lines) + "\n")
 
     def run_zsh(self, command, env=None):
         environment = {
@@ -66,16 +91,16 @@ class ZshWorkflowTests(unittest.TestCase):
         )
 
     def test_update_functions_call_helpers_and_propagate_statuses(self):
-        self.write_stub(
-            self.stub_dir,
+        self.set_profile_marker("full")
+        self.install_owned_helper(
             "dotfiles-rustup-update",
             'printf "rustup\\n" >> "$ORDER_LOG"\nexit "${RUST_HELPER_EXIT:-0}"',
         )
-        self.write_stub(
-            self.stub_dir,
+        self.install_owned_helper(
             "dotfiles-cli-update",
             'printf "cli %s\\n" "$*" >> "$ORDER_LOG"\nexit "${CLI_HELPER_EXIT:-0}"',
         )
+        self.write_manifest(["dotfiles-rustup-update", "dotfiles-cli-update"])
         self.write_stub(
             self.stub_dir,
             "rustup-report",
@@ -110,6 +135,126 @@ class ZshWorkflowTests(unittest.TestCase):
         lines = result.stdout.strip().splitlines()
         self.assertEqual(lines[-2], "0 0 0")
         self.assertEqual(lines[-1], "la='ls -la'")
+        self.set_profile_marker("minimal")
+        result = self.run_zsh(
+            "update_rust; a=$?; update_tools; b=$?; update_rust_tools; c=$?; "
+            'print -r -- "$a $b $c"'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "0 0 0")
+        self.assertEqual(result.stderr, "")
+
+    def test_legacy_manifest_without_marker_selects_full_profile(self):
+        self.install_owned_helper(
+            "dotfiles-rustup-update",
+            'printf "rustup\\n" >> "$ORDER_LOG"',
+        )
+        self.install_owned_helper(
+            "dotfiles-cli-update",
+            'printf "cli %s\\n" "$*" >> "$ORDER_LOG"',
+        )
+        self.write_manifest(["dotfiles-rustup-update", "dotfiles-cli-update"])
+        result = self.run_zsh("update_rust; update_tools --dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            ["rustup", "cli --dry-run"],
+        )
+        (self.state_dir / "managed-links.tsv").write_text(
+            str(self.home.resolve() / ".zshrc") + "\n"
+        )
+        self.log.unlink()
+        result = self.run_zsh("update_rust; update_tools")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_full_profile_reports_missing_broken_or_foreign_helpers(self):
+        self.set_profile_marker("full")
+        result = self.run_zsh(
+            "update_rust; r1=$?; update_tools; r2=$?; print -r -- \"$r1 $r2\""
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1 1")
+        self.assertIn("helper is missing, broken, or not executable", result.stderr)
+        self.assertIn("dotfiles-rustup-update", result.stderr)
+        self.assertIn("dotfiles-cli-update", result.stderr)
+
+        self.local_bin.mkdir(parents=True, exist_ok=True)
+        for name in ("dotfiles-rustup-update", "dotfiles-cli-update"):
+            path = self.local_bin / name
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+        result = self.run_zsh(
+            "update_rust; r1=$?; update_tools; r2=$?; print -r -- \"$r1 $r2\""
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1 1")
+        self.assertIn("helper is missing, broken, or not executable", result.stderr)
+
+        foreign = self.root / "other/bin/dotfiles-cli-update"
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("#!/bin/sh\nexit 0\n")
+        foreign.chmod(0o755)
+        link = self.local_bin / "dotfiles-cli-update"
+        link.unlink()
+        link.symlink_to(foreign)
+        self.install_owned_helper("dotfiles-rustup-update", "exit 0")
+        self.write_manifest(["dotfiles-rustup-update"])
+        result = self.run_zsh("update_rust; r1=$?; update_tools; r2=$?; print -r -- \"$r1 $r2\"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "0 1")
+        self.assertIn("helper is missing, broken, or not executable", result.stderr)
+
+        broken_target = self.root / "missing/bin/dotfiles-rustup-update"
+        link = self.local_bin / "dotfiles-rustup-update"
+        link.unlink()
+        link.symlink_to(broken_target)
+        result = self.run_zsh("update_rust; print -r -- $?")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("helper is missing, broken, or not executable", result.stderr)
+
+        _, non_exec_target = self.install_owned_helper(
+            "dotfiles-rustup-update", "exit 0"
+        )
+        non_exec_target.chmod(0o644)
+        self.write_manifest(["dotfiles-rustup-update"])
+        result = self.run_zsh("update_rust; print -r -- $?")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("helper is missing, broken, or not executable", result.stderr)
+
+    def test_full_profile_wrappers_report_missing_mise_rustup_and_config(self):
+        self.set_profile_marker("full")
+        self.local_bin.mkdir(parents=True, exist_ok=True)
+        for name in ("dotfiles-rustup-update", "dotfiles-cli-update"):
+            link = self.local_bin / name
+            link.symlink_to(ROOT / "bin" / name)
+        self.write_manifest(["dotfiles-rustup-update", "dotfiles-cli-update"])
+        jq_dir = Path(shutil.which("jq")).parent
+        env = {
+            "PATH": os.pathsep.join(
+                [str(self.stub_dir), str(jq_dir), str(self.sysbin)]
+            ),
+            "DOTFILES_MISE_BIN": str(self.root / "missing-mise"),
+        }
+        result = self.run_zsh("update_tools; print -r -- $?", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("Mise global config fragment is missing", result.stderr)
+
+        fragment = self.home / ".config/mise/conf.d/00-dotfiles.toml"
+        fragment.parent.mkdir(parents=True)
+        fragment.symlink_to(ROOT / ".config/mise/conf.d/00-dotfiles.toml")
+        result = self.run_zsh("update_tools; print -r -- $?", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("mise is not installed", result.stderr)
+
+        result = self.run_zsh("update_rust; print -r -- $?", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("rustup is not installed", result.stderr)
 
     def test_sau_runs_os_rust_tools_in_order_and_returns_failures(self):
         prefix = (

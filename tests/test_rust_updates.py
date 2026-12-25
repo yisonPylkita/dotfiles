@@ -15,10 +15,15 @@ SHELL_HELPERS = [
     ROOT / "setup-config.sh",
     ROOT / "bin" / "dotfiles-cli-install",
     ROOT / "bin" / "dotfiles-cli-update",
+    ROOT / "bin" / "dotfiles-mise-lib.sh",
     ROOT / "bin" / "dotfiles-rustup-update",
     ROOT / "bin" / "dotfiles-rust-update",
     ROOT / "bin" / "dotfiles-ai-build",
     ROOT / "bin" / "rustup-report",
+    ROOT / "tests" / "live-common.sh",
+    ROOT / "tests" / "run-macos-arm64-live.sh",
+    ROOT / "tests" / "run-ubuntu-arm64-lima.sh",
+    ROOT / "tests" / "ubuntu-arm64-live.sh",
 ]
 
 

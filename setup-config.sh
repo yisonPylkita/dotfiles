@@ -5,15 +5,21 @@ umask 077
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 full_setup=false
+rollback_mode=false
 while (( $# > 0 )); do
 	case "$1" in
 		--gui)
 			full_setup=true
 			shift
 			;;
+		--rollback)
+			rollback_mode=true
+			shift
+			;;
 		--help|-h)
-			printf 'Usage: setup-config.sh [--gui]\n'
+			printf 'Usage: setup-config.sh [--gui|--rollback]\n'
 			printf '  --gui          Include editor, AI, browser, and GUI configuration.\n'
+			printf '  --rollback     Remove managed links and restore verified backups.\n'
 			exit 0
 			;;
 		*)
@@ -22,6 +28,10 @@ while (( $# > 0 )); do
 			;;
 	esac
 done
+if [[ "$full_setup" == true && "$rollback_mode" == true ]]; then
+	printf 'Error: --gui and --rollback cannot be combined.\n' >&2
+	exit 64
+fi
 
 home_dir="$(cd -P "$HOME" && pwd -P)"
 config_home="${XDG_CONFIG_HOME:-$home_dir/.config}"
@@ -83,7 +93,7 @@ add_empty "$home_dir/.zsh_local"
 add_empty "$home_dir/.zshenv_local"
 add_empty "$home_dir/.config/dotfiles/setup.local.bash"
 
-if [[ "$full_setup" == true ]]; then
+if [[ "$full_setup" == true || "$rollback_mode" == true ]]; then
 	add_link "$repo_dir/bin/dotfiles-cli-install" "$home_dir/.local/bin/dotfiles-cli-install"
 	add_link "$repo_dir/bin/dotfiles-cli-update" "$home_dir/.local/bin/dotfiles-cli-update"
 	add_link "$repo_dir/bin/dotfiles-rustup-update" "$home_dir/.local/bin/dotfiles-rustup-update"
@@ -152,6 +162,8 @@ canonicalize_target() {
 
 canonicalize_target "$state_home/dotfiles/managed-links.tsv"
 managed_manifest="$NORMALIZED_TARGET"
+canonicalize_target "$state_home/dotfiles/profile"
+profile_file="$NORMALIZED_TARGET"
 previous_links=()
 if [[ -f "$managed_manifest" ]]; then
 	while IFS= read -r previous_link; do
@@ -160,11 +172,11 @@ if [[ -f "$managed_manifest" ]]; then
 fi
 
 ai_generated_file=''
-if [[ "$full_setup" == true ]]; then
+if [[ "$full_setup" == true || "$rollback_mode" == true ]]; then
 	ai_generated_file="$config_home/ai/AGENTS.md"
 	canonicalize_target "$ai_generated_file"
 	ai_generated_file="$NORMALIZED_TARGET"
-	if [[ ! -f "$repo_dir/ai/AGENTS.md" || ! -x "$repo_dir/bin/dotfiles-ai-build" ]]; then
+	if [[ "$full_setup" == true ]] && { [[ ! -f "$repo_dir/ai/AGENTS.md" ]] || [[ ! -x "$repo_dir/bin/dotfiles-ai-build" ]]; }; then
 		printf 'Error: AI instruction sources are missing from %s\n' "$repo_dir" >&2
 		exit 1
 	fi
@@ -184,7 +196,7 @@ all_targets=()
 for ((i = 0; i < ${#link_sources[@]}; i++)); do
 	source="${link_sources[$i]}"
 	target="${link_targets[$i]}"
-	if [[ "$source" != "$ai_generated_file" ]] && [[ ! -f "$source" || -L "$source" ]]; then
+	if [[ "$rollback_mode" != true ]] && [[ "$source" != "$ai_generated_file" ]] && [[ ! -f "$source" || -L "$source" ]]; then
 		printf 'Error: missing regular repository file: %s\n' "$source" >&2
 		exit 1
 	fi
@@ -198,9 +210,160 @@ for ((i = 0; i < ${#link_sources[@]}; i++)); do
 		printf 'Error: refusing to replace directory: %s\n' "$canonical_target" >&2
 		exit 1
 	fi
+	if [[ "$full_setup" == true && "$source" == "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" ]]; then
+		if [[ -e "$canonical_target" || -L "$canonical_target" ]]; then
+			if [[ ! -L "$canonical_target" || "$(readlink "$canonical_target" 2>/dev/null || true)" != "$source" ]]; then
+				printf 'Error: refusing to replace unrelated existing Mise fragment: %s\n' "$canonical_target" >&2
+				exit 1
+			fi
+		fi
+	fi
 	canonical_link_targets+=("$canonical_target")
 	all_targets+=("$canonical_target")
 done
+
+rollback_expected_source() {
+	local wanted="$1"
+	local index
+	for ((index = 0; index < ${#canonical_link_targets[@]}; index++)); do
+		if [[ "${canonical_link_targets[$index]}" == "$wanted" ]]; then
+			printf '%s\n' "${link_sources[$index]}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+rollback_owned_obsolete_link() {
+	local current="$1"
+	case "$current" in
+		"$repo_dir"/*)
+			[[ ! -e "$current" ]] && return 0
+			;;
+	esac
+	return 1
+}
+
+perform_rollback() {
+	local failed=false
+	local had_manifest=false
+	local did_work=false
+	local old_target expected current
+	local state_root="${profile_file%/*}"
+	local backup_dirs=()
+	local backup_dir backup_manifest btarget bbackup bmode extra mode
+	local candidate index
+	local is_managed_target
+	local source_index
+	if [[ -f "$managed_manifest" && ! -L "$managed_manifest" ]]; then
+		had_manifest=true
+	fi
+	if [[ "$had_manifest" == true ]]; then
+		did_work=true
+		for old_target in "${previous_links[@]}"; do
+			expected="$(rollback_expected_source "$old_target" || true)"
+			if [[ -z "$expected" ]]; then
+				if [[ -L "$old_target" ]]; then
+					current="$(readlink "$old_target" 2>/dev/null || true)"
+					if rollback_owned_obsolete_link "$current"; then
+						if ! rm -f "$old_target"; then
+							failed=true
+						fi
+					else
+						printf 'Warning: preserving unrecognized manifest path: %s\n' "$old_target" >&2
+					fi
+				elif [[ -e "$old_target" ]]; then
+					printf 'Warning: preserving non-symlink at managed path: %s\n' "$old_target" >&2
+				fi
+				continue
+			fi
+			if [[ ! -L "$old_target" ]]; then
+				if [[ -e "$old_target" ]]; then
+					printf 'Warning: preserving non-symlink at managed path: %s\n' "$old_target" >&2
+				fi
+				continue
+			fi
+			current="$(readlink "$old_target" 2>/dev/null || true)"
+			if [[ "$current" != "$expected" ]]; then
+				printf 'Warning: preserving foreign symlink at %s\n' "$old_target" >&2
+				continue
+			fi
+			if ! rm -f "$old_target"; then
+				failed=true
+			fi
+		done
+	else
+		printf 'No managed dotfiles links manifest found at %s.\n' "$managed_manifest"
+	fi
+
+	if [[ -d "$state_root" ]]; then
+		for candidate in "$state_root"/dotfiles-setup-*; do
+			[[ -d "$candidate" && ! -L "$candidate" ]] || continue
+			backup_dirs+=("$candidate")
+		done
+	fi
+	for ((index = ${#backup_dirs[@]} - 1; index >= 0; index--)); do
+		backup_dir="${backup_dirs[$index]}"
+		backup_manifest="$backup_dir/manifest.tsv"
+		[[ -f "$backup_manifest" && ! -L "$backup_manifest" ]] || continue
+		while IFS=$'\t' read -r btarget bbackup bmode extra; do
+			[[ -n "$btarget" ]] || continue
+			[[ -z "$extra" ]] || continue
+			[[ -n "$bbackup" ]] || continue
+			is_managed_target=false
+			for ((source_index = 0; source_index < ${#canonical_link_targets[@]}; source_index++)); do
+				if [[ "${canonical_link_targets[$source_index]}" == "$btarget" ]]; then
+					is_managed_target=true
+					break
+				fi
+			done
+			[[ "$is_managed_target" == true ]] || continue
+			case "$bbackup" in
+				"$backup_dir"/originals/*) ;;
+				*) continue ;;
+			esac
+			case "$bbackup" in
+				*"/../"*|*"/..") continue ;;
+			esac
+			[[ -f "$bbackup" || -L "$bbackup" ]] || continue
+			if [[ -n "$bmode" && ! "$bmode" =~ ^[0-7]+$ ]]; then
+				printf 'Warning: preserving backup with invalid recorded mode: %s\n' "$bbackup" >&2
+				continue
+			fi
+			if [[ -e "$btarget" || -L "$btarget" ]]; then
+				continue
+			fi
+			if mv "$bbackup" "$btarget"; then
+				did_work=true
+				mode="$bmode"
+				if [[ -n "$mode" && -f "$btarget" && ! -L "$btarget" ]]; then
+					chmod "$mode" "$btarget" || failed=true
+				fi
+			else
+				failed=true
+			fi
+		done < "$backup_manifest"
+	done
+
+	if [[ "$failed" == true ]]; then
+		printf 'Error: rollback encountered failures; managed state was retained for retry.\n' >&2
+		return 1
+	fi
+	rm -f "$managed_manifest" "$profile_file"
+	if [[ "$did_work" == true ]]; then
+		printf 'Rollback complete; managed links removed and verified backups restored.\n'
+	else
+		printf 'No managed dotfiles state needed rollback.\n'
+	fi
+	return 0
+}
+
+if [[ "$rollback_mode" == true ]]; then
+	if perform_rollback; then
+		exit 0
+	fi
+	exit 1
+fi
 
 for ((i = 0; i < ${#seed_sources[@]}; i++)); do
 	source="${seed_sources[$i]}"
@@ -518,6 +681,15 @@ if ! prune_managed_links; then
 	printf 'Warning: some stale managed links could not be removed.\n' >&2
 fi
 write_managed_links
+ensure_directory "${profile_file%/*}"
+profile_temp="$(mktemp "${profile_file}.XXXXXX")"
+if [[ "$full_setup" == true ]]; then
+	printf 'full\n' > "$profile_temp"
+else
+	printf 'minimal\n' > "$profile_temp"
+fi
+chmod 600 "$profile_temp"
+mv -f "$profile_temp" "$profile_file"
 printf 'Configuration links point to %s\n' "$repo_dir"
 if [[ -n "$backup_dir" ]]; then
 	printf 'Backups stored under %s\n' "$backup_dir"

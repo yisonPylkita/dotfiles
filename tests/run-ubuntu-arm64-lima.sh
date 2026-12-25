@@ -15,10 +15,27 @@ if [[ -z "$limactl_bin" || ! -x "$limactl_bin" ]]; then
 	exit 1
 fi
 
+evidence_dir="${EVIDENCE_DIR:-}"
+if [[ -n "$evidence_dir" ]]; then
+	case "$evidence_dir" in
+		"$repo_dir"|"$repo_dir"/*)
+			printf 'Error: EVIDENCE_DIR must be outside the checkout: %s\n' "$evidence_dir" >&2
+			exit 1
+			;;
+	esac
+	mkdir -p "$evidence_dir"
+	evidence_dir="$(cd -P "$evidence_dir" && pwd -P)"
+	case "$evidence_dir" in
+		"$repo_dir"|"$repo_dir"/*)
+			printf 'Error: EVIDENCE_DIR must be outside the checkout: %s\n' "$evidence_dir" >&2
+			exit 1
+			;;
+	esac
+fi
 tmp_root="$(mktemp -d /private/tmp/dfl.XXXXXX)"
+tmp_root="$(cd -P "$tmp_root" && pwd -P)"
 export LIMA_HOME="$tmp_root/lima"
 instance="u"
-evidence_dir="${EVIDENCE_DIR:-}"
 keep_vm="${KEEP_VM:-0}"
 
 cleanup() {
@@ -54,11 +71,10 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$repo_dir" \
 
 run_status=0
 if [[ -n "$evidence_dir" ]]; then
-	mkdir -p "$evidence_dir"
 	log_file="$evidence_dir/ubuntu-arm64-live.log"
-	"$limactl_bin" shell "$instance" -- sudo bash /tmp/dotfiles/tests/ubuntu-arm64-live.sh /tmp/dotfiles | tee "$log_file" || run_status=$?
+	"$limactl_bin" shell "$instance" -- sudo env DOTFILES_LIVE_DISPOSABLE=1 bash /tmp/dotfiles/tests/ubuntu-arm64-live.sh /tmp/dotfiles | tee "$log_file" || run_status=$?
 	"$limactl_bin" shell "$instance" -- sudo tar -C /tmp/dotfiles-live-evidence -cf - . > "$evidence_dir/guest-evidence.tar" || true
 else
-	"$limactl_bin" shell "$instance" -- sudo bash /tmp/dotfiles/tests/ubuntu-arm64-live.sh /tmp/dotfiles || run_status=$?
+	"$limactl_bin" shell "$instance" -- sudo env DOTFILES_LIVE_DISPOSABLE=1 bash /tmp/dotfiles/tests/ubuntu-arm64-live.sh /tmp/dotfiles || run_status=$?
 fi
 exit "$run_status"

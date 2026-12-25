@@ -102,6 +102,7 @@ class BootstrapTests(unittest.TestCase):
         helper = self.fixture / "bin/dotfiles-cli-install"
         helper.write_text(
             "#!/bin/sh\n"
+            'printf "cli-install\\n" >> "$CALL_LOG"\n'
             'printf "install\\n" >> "$RUST_CLI_LOG"\n'
             'exit "${DOTFILES_CLI_INSTALL_EXIT:-0}"\n'
         )
@@ -180,6 +181,7 @@ class BootstrapTests(unittest.TestCase):
             '      --cask) cask=true ;;\n'
             '      -*) ;;\n'
             '      *)\n'
+            '        if [ "${FAIL_BREW_PACKAGE:-}" = "$arg" ]; then exit 44; fi\n'
             '        if [ "$cask" = true ]; then printf "%s\\n" "$arg" >> "$BREW_CASKS"; else printf "%s\\n" "$arg" >> "$BREW_FORMULAS"; fi\n'
             '        if [ "$arg" = mise ]; then mkdir -p "$BREW_PREFIX_DIR/bin"; cp "$FAKE_MISE" "$BREW_PREFIX_DIR/bin/mise"; chmod 755 "$BREW_PREFIX_DIR/bin/mise"; fi\n'
             '        ;;\n'
@@ -336,6 +338,7 @@ class BootstrapTests(unittest.TestCase):
             '  global=false\n'
             '  package=""\n'
             '  for argument do [ "$argument" = "--global" ] && global=true; package=$argument; done\n'
+            '  if [ "${FAIL_NPM_PACKAGE:-}" = "$package" ]; then exit 45; fi\n'
             '  if [ "$global" = true ]; then\n'
             '    printf "%s\\n" "$package" >> "$NPM_GLOBAL_STATE"\n'
             '    case "$package" in\n'
@@ -571,6 +574,134 @@ class BootstrapTests(unittest.TestCase):
             (self.home / ".config/opencode/skills/chrome-devtools/SKILL.md").is_file()
         )
         self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+
+    def test_macos_optional_opencode_install_failure_continues_and_reports_retry(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text(
+            "\n".join(package for package in FORMULAS if package != "opencode") + "\n"
+        )
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        stub = self.root / "shims/opencode"
+        original_stub = stub.read_bytes()
+        stub.unlink()
+        env["FAIL_BREW_PACKAGE"] = "opencode"
+        self._install_hook()
+        first = self._run(env, "--gui")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("Core setup completed, but optional steps failed:", first.stderr)
+        self.assertIn("OpenCode CLI installation and browser tools setup", first.stderr)
+        self.assertIn("Retry: brew install opencode && bash", first.stderr)
+        self.assertNotIn("All done", first.stdout)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("brew install opencode", calls)
+        self.assertLess(calls.index("cli-install"), calls.index("brew install opencode"))
+        self.assertNotIn("chrome-devtools-mcp@latest", Path(env["NPM_GLOBAL_STATE"]).read_text())
+        self.assertFalse(Path(env["OPENCODE_MCP_STATE"]).exists())
+
+        stub.write_bytes(original_stub)
+        stub.chmod(0o755)
+        env.pop("FAIL_BREW_PACKAGE", None)
+        second = self._run(env, "--gui")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+        self.assertIn(
+            "chrome-devtools-mcp@latest",
+            Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
+        )
+
+    def test_ubuntu_optional_opencode_cli_install_failure_reports_combined_retry(self):
+        env = self._environment("Linux")
+        Path(env["APT_PACKAGES"]).write_text("zsh\ncurl\ngit\n")
+        fonts = self.home / ".local/share/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
+        stub = self.root / "shims/opencode"
+        original_stub = stub.read_bytes()
+        stub.unlink()
+        env["FAIL_NPM_PACKAGE"] = "@opencode/cli"
+        self._install_hook()
+        first = self._run(env, "--gui")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("OpenCode CLI installation and browser tools setup", first.stderr)
+        self.assertIn("Retry: npm install --global @opencode/cli && bash", first.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("npm install --global @opencode/cli", calls)
+        self.assertLess(
+            calls.index("cli-install"),
+            calls.index("npm install --global @opencode/cli"),
+        )
+        self.assertTrue((self.home / ".fzf/install").is_file())
+        self.assertGreater(
+            calls.index("fzf-install"),
+            calls.index("npm install --global @opencode/cli"),
+        )
+
+        stub.write_bytes(original_stub)
+        stub.chmod(0o755)
+        env.pop("FAIL_NPM_PACKAGE", None)
+        second = self._run(env, "--gui")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+
+    def test_ubuntu_optional_opencode_setup_failure_continues_independent_work(self):
+        env = self._environment("Linux")
+        Path(env["APT_PACKAGES"]).write_text("zsh\ncurl\ngit\n")
+        fonts = self.home / ".local/share/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "CaskaydiaCoveNerdFont-Regular.ttf").write_text("font")
+        env["FAIL_NPM_PACKAGE"] = "chrome-devtools-mcp@latest"
+        self._install_hook()
+        first = self._run(env, "--gui")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("Core setup completed, but optional steps failed:", first.stderr)
+        self.assertIn("OpenCode browser tools setup", first.stderr)
+        self.assertIn("Retry: bash ", first.stderr)
+        self.assertIn("dotfiles-opencode-setup", first.stderr)
+        self.assertNotIn("OpenCode CLI installation", first.stderr)
+        self.assertNotIn("All done", first.stdout)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "1\n")
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("npm install --global chrome-devtools-mcp@latest", calls)
+        self.assertGreater(
+            calls.index("npm install --global chrome-devtools-mcp@latest"),
+            calls.index("cli-install"),
+        )
+        self.assertTrue((self.home / ".fzf/install").is_file())
+        self.assertGreater(
+            calls.index("fzf-install"),
+            calls.index("npm install --global chrome-devtools-mcp@latest"),
+        )
+
+        env.pop("FAIL_NPM_PACKAGE", None)
+        second = self._run(env, "--gui")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(Path(env["HOOK_COUNT"]).read_text(), "2\n")
+        self.assertTrue(Path(env["OPENCODE_MCP_STATE"]).is_file())
+        self.assertIn(
+            "chrome-devtools-mcp@latest",
+            Path(env["NPM_GLOBAL_STATE"]).read_text().splitlines(),
+        )
+
+    def test_required_cli_provisioning_failure_stops_before_optional_opencode(self):
+        env = self._environment("Darwin")
+        Path(env["BREW_FORMULAS"]).write_text("\n".join(FORMULAS) + "\n")
+        Path(env["BREW_CASKS"]).write_text("ghostty\nfont-caskaydia-cove-nerd-font\n")
+        env["DOTFILES_CLI_INSTALL_EXIT"] = "29"
+        self._install_hook()
+        result = self._run(env, "--gui")
+        self.assertEqual(result.returncode, 29, result.stdout + result.stderr)
+        self.assertIn("required Mise-managed CLI provisioning failed (exit 29)", result.stderr)
+        self.assertNotIn("optional steps failed", result.stderr)
+        self.assertNotIn("All done", result.stdout)
+        self.assertFalse(Path(env["HOOK_COUNT"]).exists())
+        calls = Path(env["CALL_LOG"]).read_text().splitlines()
+        self.assertIn("cli-install", calls)
+        self.assertNotIn("npm install --global chrome-devtools-mcp@latest", calls)
+        self.assertFalse(Path(env["OPENCODE_MCP_STATE"]).exists())
 
     def test_macos_keeps_configured_zsh_when_another_zsh_is_first_on_path(self):
         env = self._environment("Darwin")
