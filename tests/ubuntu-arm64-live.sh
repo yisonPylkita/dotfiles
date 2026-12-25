@@ -555,13 +555,22 @@ assert_eq "$other_after" "$other_before" "repair changed healthy tools"
 
 section "Isolated single-tool upgrade fixture"
 fixture="/home/dotfull/upgrade-fixture"
-mkdir -p "$fixture/home" "$fixture/config/mise/conf.d" "$fixture/data" "$fixture/cache" "$fixture/state"
-python3 - /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/config/mise/conf.d/00-dotfiles.toml" <<'PY'
+mkdir -p "$fixture/home" "$fixture/config/mise/conf.d" "$fixture/data" "$fixture/cache" "$fixture/state" "$fixture/repo/bin" "$fixture/repo/.config/mise/conf.d"
+python3 - /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" <<'PY'
 import sys
 from pathlib import Path
 src = Path(sys.argv[1]).read_text()
-Path(sys.argv[2]).write_text(src.replace('"aqua:sharkdp/bat"        = "latest"', '"aqua:sharkdp/bat"        = "0.25.0"'))
+pinned = src.replace('"aqua:sharkdp/bat"        = "latest"', '"aqua:sharkdp/bat"        = "0.25.0"')
+if pinned == src:
+    raise SystemExit("fixture pin replacement failed")
+Path(sys.argv[2]).write_text(pinned)
 PY
+cp /home/dotfull/dotfiles/bin/dotfiles-cli-install \
+	/home/dotfull/dotfiles/bin/dotfiles-cli-update \
+	/home/dotfull/dotfiles/bin/dotfiles-mise-lib.sh \
+	"$fixture/repo/bin/"
+chmod 755 "$fixture/repo/bin/dotfiles-cli-install" "$fixture/repo/bin/dotfiles-cli-update"
+ln -s "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" "$fixture/config/mise/conf.d/00-dotfiles.toml"
 chown -R dotfull:dotfull "$fixture"
 fixture_env=(HOME="$fixture/home" USER=dotfull LOGNAME=dotfull SHELL=/bin/bash PATH="$standard_path" TERM=xterm-256color LANG=en_US.UTF-8 XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" XDG_CACHE_HOME="$fixture/cache" XDG_STATE_HOME="$fixture/state" DOTFILES_MISE_BIN=/usr/bin/mise)
 fixture_snapshot() {
@@ -574,17 +583,17 @@ fixture_snapshot() {
 	done
 }
 if ! sudo -u dotfull -H env -i "${fixture_env[@]}" \
-	/home/dotfull/dotfiles/bin/dotfiles-cli-install > "$evidence/fixture-install-old.log" 2>&1; then
+	"$fixture/repo/bin/dotfiles-cli-install" > "$evidence/fixture-install-old.log" 2>&1; then
 	cat "$evidence/fixture-install-old.log" >&2
 	fail "fixture install failed"
 fi
 fixture_snapshot > "$evidence/fixture-before-upgrade.tsv"
 global_bat_version="$(mise_which_user dotfull /home/dotfull bat)"
 global_bat_version="$("$global_bat_version" --version 2>/dev/null | head -1 || true)"
-cp /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/config/mise/conf.d/00-dotfiles.toml"
-chown dotfull:dotfull "$fixture/config/mise/conf.d/00-dotfiles.toml"
+cp /home/dotfull/dotfiles/.config/mise/conf.d/00-dotfiles.toml "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml"
+chown dotfull:dotfull "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml"
 if ! sudo -u dotfull -H env -i "${fixture_env[@]}" \
-	/home/dotfull/dotfiles/bin/dotfiles-cli-update > "$evidence/fixture-upgrade.log" 2>&1; then
+	"$fixture/repo/bin/dotfiles-cli-update" > "$evidence/fixture-upgrade.log" 2>&1; then
 	cat "$evidence/fixture-upgrade.log" >&2
 	fail "fixture upgrade failed"
 fi

@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -99,6 +100,13 @@ if command == "which":
         sys.exit(1)
     stage_env = os.environ.get("MISE_DATA_DIR")
     is_stage = bool(stage_env) and pathlib.Path(stage_env).resolve() != pathlib.Path(os.environ["FAKE_MISE_DATA_ROOT"]).resolve()
+    if not is_stage and os.environ.get("FAKE_MISE_WHICH_FAIL_REAL_FROM_CALL"):
+        counter_path = root / ("which-" + safe_key(key) + ".count")
+        count = int(counter_path.read_text()) if counter_path.exists() else 0
+        count += 1
+        counter_path.write_text(str(count))
+        if count >= int(os.environ["FAKE_MISE_WHICH_FAIL_REAL_FROM_CALL"]):
+            sys.exit(1)
     if not is_stage and os.environ.get("FAKE_MISE_WHICH_FAIL_TOOL") == key:
         sys.exit(1)
     path = binary_path(key, version)
@@ -425,6 +433,49 @@ class CliUpdateTests(FakeMiseFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("mise is not installed", result.stderr)
 
+    def test_replaced_fragment_cannot_target_unrelated_tools_for_upgrade(self):
+        foreign_fragment = self.root / "foreign-fragment.toml"
+        foreign_fragment.write_text('[tools]\n"aqua:jqlang/jq" = "latest"\n')
+        self.target.unlink()
+        self.target.symlink_to(foreign_fragment)
+        data = json.loads((self.fake_root / "ls.json").read_text())
+        data["aqua:jqlang/jq"] = [
+            {
+                "version": "1.8.2",
+                "requested_version": "latest",
+                "install_path": str(self.install_root / "jq/1.8.2"),
+                "source": {"type": "mise.toml", "path": str(self.target)},
+                "installed": True,
+                "active": True,
+            }
+        ]
+        (self.fake_root / "ls.json").write_text(json.dumps(data))
+        result = self.run_script(self.update_script, "--dry-run")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not owned", result.stderr)
+        self.assertEqual(self.command_calls("upgrade"), [])
+
+    def test_regular_file_fragment_is_not_treated_as_owned(self):
+        content = self.target.read_text()
+        self.target.unlink()
+        self.target.write_text(content)
+        result = self.run_script(self.update_script, "--dry-run")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not owned", result.stderr)
+        self.assertEqual(self.command_calls("upgrade"), [])
+
+    def test_inactive_managed_tool_is_not_selected_for_upgrade(self):
+        self.create_all_binaries()
+        data = json.loads((self.fake_root / "ls.json").read_text())
+        data["aqua:sharkdp/bat"][0]["installed"] = True
+        data["aqua:sharkdp/bat"][0]["active"] = False
+        (self.fake_root / "ls.json").write_text(json.dumps(data))
+        result = self.run_script(self.update_script, "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.command_calls("upgrade")[0]["args"]
+        self.assertNotIn("aqua:sharkdp/bat", args)
+        self.assertEqual({arg for arg in args if arg in TOOLS}, set(TOOLS) - {"aqua:sharkdp/bat"})
+
 
 class CliInstallTests(FakeMiseFixture):
     def test_install_global_scope_only_managed_tools(self):
@@ -647,7 +698,8 @@ class CliInstallTests(FakeMiseFixture):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("failed verification; the previous installation was restored", result.stderr)
-        self.assertIn("existing installation was left untouched", result.stderr.lower())
+        self.assertNotIn("left untouched", result.stderr.lower())
+        self.assertNotIn("Recovery required", result.stderr)
         self.assertIn("pin a known working version", result.stderr)
         self.assertIn("check network access and the upstream release", result.stderr.lower())
         self.assertTrue(marker.is_file())
@@ -871,6 +923,264 @@ class CliInstallTests(FakeMiseFixture):
         result = self.run_script(self.install_script, env=env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("mise is not installed", result.stderr)
+
+    def test_replaced_fragment_blocks_install_before_treating_tools_as_managed(self):
+        self.create_all_binaries()
+        foreign_fragment = self.root / "foreign-fragment.toml"
+        foreign_fragment.write_text('[tools]\n"aqua:jqlang/jq" = "latest"\n')
+        self.target.unlink()
+        self.target.symlink_to(foreign_fragment)
+        result = self.run_script(self.install_script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not owned", result.stderr)
+        self.assertEqual(self.command_calls("install"), [])
+
+    def test_inactive_managed_entry_is_not_repaired_when_active_entry_is_healthy(self):
+        self.create_all_binaries()
+        data = json.loads((self.fake_root / "ls.json").read_text())
+        inactive = self.entry("aqua:sharkdp/bat", installed=True, version="0.26.0")
+        inactive["active"] = False
+        active = self.entry("aqua:sharkdp/bat", installed=True, version="0.27.0")
+        active["active"] = True
+        data["aqua:sharkdp/bat"] = [inactive, active]
+        (self.fake_root / "ls.json").write_text(json.dumps(data))
+        result = self.run_script(self.install_script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.repair_install_calls(), [])
+        self.assertNotIn("Repairing incomplete Mise installation", result.stderr)
+
+    def test_inactive_only_entry_is_never_staged_for_repair(self):
+        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
+        data = json.loads((self.fake_root / "ls.json").read_text())
+        inactive = self.entry("aqua:sharkdp/bat", installed=True, version="0.27.0")
+        inactive["active"] = False
+        data["aqua:sharkdp/bat"] = [inactive]
+        (self.fake_root / "ls.json").write_text(json.dumps(data))
+        result = self.run_script(self.install_script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.repair_install_calls(), [])
+        self.assertNotIn("Repairing incomplete Mise installation", result.stderr)
+
+    def test_failed_placement_with_successful_restore_reports_restored(self):
+        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
+        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
+        bat_path.mkdir(parents=True, exist_ok=True)
+        marker = bat_path / "marker"
+        marker.write_text("keep broken install\n")
+        before_mtime = marker.stat().st_mtime_ns
+        shim_dir = self.make_mv_shim(fail_new=True)
+        env = self.env()
+        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
+        result = self.run_script(self.install_script, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("previous installation was restored", result.stderr)
+        self.assertNotIn("left untouched", result.stderr)
+        self.assertNotIn("Recovery required", result.stderr)
+        self.assertTrue(marker.is_file())
+        self.assertEqual(marker.read_text(), "keep broken install\n")
+        self.assertEqual(marker.stat().st_mtime_ns, before_mtime)
+        self.assertFalse(bat_path.joinpath("bat").exists())
+        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
+        self.assertEqual(len(self.repair_install_calls()), 1)
+
+    def test_failed_placement_and_failed_restore_requires_recovery(self):
+        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
+        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
+        bat_path.mkdir(parents=True, exist_ok=True)
+        marker = bat_path / "marker"
+        marker.write_text("keep broken install\n")
+        shim_dir = self.make_mv_shim(fail_new=True, fail_backup=True)
+        env = self.env()
+        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
+        result = self.run_script(self.install_script, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        backups = list(self.install_root.rglob(".dotfiles-repair-backup.*"))
+        self.assertEqual(len(backups), 1)
+        backup = backups[0]
+        self.assertEqual((backup / "marker").read_text(), "keep broken install\n")
+        self.assertIn("Recovery required", result.stderr)
+        self.assertIn(str(backup), result.stderr)
+        self.assertIn(str(bat_path), result.stderr)
+        self.assertNotIn("left untouched", result.stderr)
+        self.assertIn("move", result.stderr.lower())
+        self.assertFalse(bat_path.exists())
+        self.assertEqual(len(self.repair_install_calls()), 1)
+
+    def test_post_swap_verification_failure_with_failed_restore_requires_recovery(self):
+        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
+        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
+        bat_path.mkdir(parents=True, exist_ok=True)
+        marker = bat_path / "marker"
+        marker.write_text("keep broken install\n")
+        shim_dir = self.make_mv_shim(fail_backup=True)
+        env = self.env(FAKE_MISE_WHICH_FAIL_TOOL="aqua:sharkdp/bat")
+        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
+        result = self.run_script(self.install_script, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        backups = list(self.install_root.rglob(".dotfiles-repair-backup.*"))
+        self.assertEqual(len(backups), 1)
+        backup = backups[0]
+        self.assertEqual((backup / "marker").read_text(), "keep broken install\n")
+        self.assertIn("Recovery required", result.stderr)
+        self.assertIn(str(backup), result.stderr)
+        self.assertIn(str(bat_path), result.stderr)
+        self.assertNotIn("left untouched", result.stderr)
+        self.assertIn("move", result.stderr.lower())
+        self.assertFalse(bat_path.exists())
+        self.assertEqual(len(self.repair_install_calls()), 1)
+
+    def test_repair_attempts_are_bounded_when_verification_fails_again(self):
+        self.create_all_binaries(except_keys=("aqua:sharkdp/bat",))
+        bat_path = self.install_path("aqua:sharkdp/bat", "0.27.0")
+        bat_path.mkdir(parents=True, exist_ok=True)
+        bat_path.joinpath("marker").write_text("keep broken install\n")
+        result = self.run_script(
+            self.install_script,
+            env=self.env(FAKE_MISE_WHICH_FAIL_REAL_FROM_CALL="3"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.repair_install_calls()), 1)
+        self.assertEqual(list(self.install_root.rglob(".dotfiles-repair-*")), [])
+        self.assertIn("refusing repeated repair attempts", result.stderr)
+        self.assertTrue(bat_path.joinpath("bat").is_file())
+        self.assertFalse(bat_path.joinpath("marker").exists())
+
+    def make_mv_shim(self, fail_new=False, fail_backup=False):
+        shim_dir = self.root / "mv-shim"
+        shim_dir.mkdir(exist_ok=True)
+        real_mv = shutil.which("mv")
+        lines = ["#!/bin/sh", 'source="$1"', "case \"$source\" in"]
+        if fail_new:
+            lines.append('  *".dotfiles-repair-new."*) exit 61 ;;')
+        if fail_backup:
+            lines.append('  *".dotfiles-repair-backup."*) exit 62 ;;')
+        lines.append("esac")
+        lines.append(f"exec {shlex.quote(real_mv)} \"$@\"")
+        path = shim_dir / "mv"
+        path.write_text("\n".join(lines) + "\n")
+        path.chmod(0o755)
+        return shim_dir
+
+
+class MiseSelectionTests(unittest.TestCase):
+    def lib_output(self, function, payload, args=("/owned", "/tracked", "/other")):
+        library = ROOT / "bin/dotfiles-mise-lib.sh"
+        command = (
+            f"source {shlex.quote(str(library))}; "
+            f"printf '%s' \"$TEST_JSON\" | {function} "
+            + " ".join(shlex.quote(arg) for arg in args)
+        )
+        env = os.environ.copy()
+        env["TEST_JSON"] = json.dumps(payload)
+        result = subprocess.run(
+            ["bash", "-c", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_active_entries_distinguishes_installed_and_explicit_active_false(self):
+        inactive = {
+            "version": "0.25.0",
+            "install_path": "/tmp/test",
+            "source": {"path": "/owned"},
+            "installed": True,
+            "active": False,
+        }
+        self.assertEqual(self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [inactive]}), [])
+        active = dict(inactive, active=True)
+        self.assertEqual(
+            self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [active]}),
+            ["aqua:sharkdp/bat\t0.25.0\t/tmp/test"],
+        )
+
+    def test_active_entries_treats_absent_active_as_active_for_compatibility(self):
+        entry = {
+            "version": "0.25.0",
+            "install_path": "/tmp/test",
+            "source": {"path": "/owned"},
+            "installed": True,
+        }
+        self.assertEqual(
+            self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [entry]}),
+            ["aqua:sharkdp/bat\t0.25.0\t/tmp/test"],
+        )
+        entry["active"] = None
+        self.assertEqual(self.lib_output("dotfiles_mise_active_entries_tsv", {"aqua:sharkdp/bat": [entry]}), [])
+
+    def test_active_entries_selects_only_active_versions_from_mixed_entries(self):
+        inactive = {
+            "version": "0.25.0",
+            "install_path": "/tmp/old",
+            "source": {"path": "/owned"},
+            "installed": True,
+            "active": False,
+        }
+        active = {
+            "version": "0.27.0",
+            "install_path": "/tmp/current",
+            "source": {"path": "/owned"},
+            "installed": True,
+            "active": True,
+        }
+        uninstalled = {
+            "version": "0.28.0",
+            "install_path": "/tmp/next",
+            "source": {"path": "/owned"},
+            "installed": False,
+            "active": True,
+        }
+        self.assertEqual(
+            self.lib_output(
+                "dotfiles_mise_active_entries_tsv",
+                {"aqua:sharkdp/bat": [inactive, active, uninstalled]},
+            ),
+            ["aqua:sharkdp/bat\t0.27.0\t/tmp/current"],
+        )
+
+    def test_managed_keys_selects_only_active_managed_entries(self):
+        inactive = {
+            "version": "0.25.0",
+            "source": {"path": "/owned"},
+            "installed": True,
+            "active": False,
+        }
+        active = {
+            "version": "0.27.0",
+            "source": {"path": "/owned"},
+            "installed": True,
+            "active": True,
+        }
+        absent_active = {
+            "version": "0.28.0",
+            "source": {"path": "/owned"},
+            "installed": True,
+        }
+        self.assertEqual(
+            self.lib_output("dotfiles_mise_managed_keys", {"aqua:sharkdp/bat": [inactive]}),
+            [],
+        )
+        self.assertEqual(
+            self.lib_output("dotfiles_mise_managed_keys", {"aqua:sharkdp/bat": [inactive, active]}),
+            ["aqua:sharkdp/bat"],
+        )
+        self.assertEqual(
+            self.lib_output("dotfiles_mise_managed_keys", {"aqua:sharkdp/bat": [inactive, absent_active]}),
+            ["aqua:sharkdp/bat"],
+        )
+        self.assertEqual(
+            self.lib_output(
+                "dotfiles_mise_managed_keys",
+                {
+                    "aqua:sharkdp/bat": [inactive],
+                    "unrelated": [{"version": "1", "source": {"path": "/foreign"}, "installed": True, "active": True}],
+                },
+            ),
+            [],
+        )
 
 
 class MigrationStaticTests(unittest.TestCase):

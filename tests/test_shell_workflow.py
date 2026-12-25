@@ -18,7 +18,6 @@ class ZshWorkflowTests(unittest.TestCase):
         self.home.mkdir()
         self.zdotdir = self.root / "zdot"
         self.zdotdir.mkdir()
-        (self.zdotdir / ".zshrc").symlink_to(ROOT / ".zshrc")
         self.stub_dir = self.root / "stubs"
         self.stub_dir.mkdir()
         self.sysbin = self.root / "sysbin"
@@ -37,7 +36,23 @@ class ZshWorkflowTests(unittest.TestCase):
         self.base_path = os.pathsep.join([str(self.stub_dir), str(self.sysbin)])
         self.state_dir = self.home / ".local/state/dotfiles"
         self.local_bin = self.home / ".local/bin"
-        self.checkout_bin = self.root / "checkout/bin"
+        self.checkout = self.root / "checkout"
+        self.checkout_bin = self.checkout / "bin"
+        self.checkout_bin.mkdir(parents=True)
+        self.checkout.joinpath(".config/mise/conf.d").mkdir(parents=True)
+        for relative in (
+            ".zshrc",
+            ".config/mise/conf.d/00-dotfiles.toml",
+            "bin/dotfiles-mise-lib.sh",
+            "bin/dotfiles-cli-update",
+            "bin/dotfiles-rustup-update",
+        ):
+            destination = self.checkout / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+            if relative.startswith("bin/dotfiles-"):
+                destination.chmod(0o755)
+        (self.zdotdir / ".zshrc").symlink_to(self.checkout / ".zshrc")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -229,7 +244,7 @@ class ZshWorkflowTests(unittest.TestCase):
         self.local_bin.mkdir(parents=True, exist_ok=True)
         for name in ("dotfiles-rustup-update", "dotfiles-cli-update"):
             link = self.local_bin / name
-            link.symlink_to(ROOT / "bin" / name)
+            link.symlink_to(self.checkout / "bin" / name)
         self.write_manifest(["dotfiles-rustup-update", "dotfiles-cli-update"])
         jq_dir = Path(shutil.which("jq")).parent
         env = {
@@ -245,7 +260,7 @@ class ZshWorkflowTests(unittest.TestCase):
 
         fragment = self.home / ".config/mise/conf.d/00-dotfiles.toml"
         fragment.parent.mkdir(parents=True)
-        fragment.symlink_to(ROOT / ".config/mise/conf.d/00-dotfiles.toml")
+        fragment.symlink_to(self.checkout / ".config/mise/conf.d/00-dotfiles.toml")
         result = self.run_zsh("update_tools; print -r -- $?", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
@@ -367,6 +382,119 @@ class ZshWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn(str(fallback_shims), result.stdout.splitlines())
+
+    def test_full_profile_rejects_helpers_symlinked_to_another_checkout(self):
+        self.set_profile_marker("full")
+        self.write_manifest(["dotfiles-cli-update", "dotfiles-rustup-update"])
+        foreign_checkout = self.root / "foreign-checkout"
+        foreign_checkout.joinpath("bin").mkdir(parents=True)
+        invoked = self.root / "foreign-helper-invoked"
+        for name in ("dotfiles-cli-update", "dotfiles-rustup-update"):
+            target = foreign_checkout / "bin" / name
+            target.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\n' {name} >> \"$FOREIGN_MARKER\"\n"
+                "exit 0\n"
+            )
+            target.chmod(0o755)
+            self.local_bin.mkdir(parents=True, exist_ok=True)
+            link = self.local_bin / name
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            link.symlink_to(target)
+
+        result = self.run_zsh(
+            "update_tools; a=$?; update_rust; b=$?; print -r -- \"$a $b\"",
+            env={"FOREIGN_MARKER": str(invoked)},
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1 1")
+        self.assertIn("not owned", result.stderr)
+        self.assertFalse(invoked.exists())
+
+    def test_full_profile_rejects_helper_reached_through_intermediate_symlink(self):
+        self.set_profile_marker("full")
+        self.write_manifest(["dotfiles-cli-update", "dotfiles-rustup-update"])
+        invoked = self.root / "intermediate-helper-invoked"
+        foreign_checkout = self.root / "foreign-checkout"
+        foreign_checkout.joinpath("bin").mkdir(parents=True)
+        foreign_helper = foreign_checkout / "bin/dotfiles-cli-update"
+        foreign_helper.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' invoked >> \"$FOREIGN_MARKER\"\n"
+            "exit 0\n"
+        )
+        foreign_helper.chmod(0o755)
+        alias_dir = self.root / "alias-checkout"
+        alias_dir.joinpath("bin").mkdir(parents=True)
+        intermediate = alias_dir / "bin/dotfiles-cli-update"
+        intermediate.symlink_to(foreign_helper)
+        self.local_bin.mkdir(parents=True, exist_ok=True)
+        link = self.local_bin / "dotfiles-cli-update"
+        link.symlink_to(intermediate)
+
+        result = self.run_zsh(
+            "update_tools; print -r -- $?",
+            env={"FOREIGN_MARKER": str(invoked)},
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("not owned", result.stderr)
+        self.assertFalse(invoked.exists())
+
+    def test_legacy_manifest_without_marker_rejects_foreign_helper(self):
+        self.write_manifest(["dotfiles-cli-update", "dotfiles-rustup-update"])
+        invoked = self.root / "legacy-foreign-invoked"
+        foreign_checkout = self.root / "foreign-checkout"
+        foreign_checkout.joinpath("bin").mkdir(parents=True)
+        foreign_helper = foreign_checkout / "bin/dotfiles-cli-update"
+        foreign_helper.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' invoked >> \"$FOREIGN_MARKER\"\n"
+            "exit 0\n"
+        )
+        foreign_helper.chmod(0o755)
+        self.local_bin.mkdir(parents=True, exist_ok=True)
+        (self.local_bin / "dotfiles-cli-update").symlink_to(foreign_helper)
+
+        result = self.run_zsh(
+            "update_tools; print -r -- $?",
+            env={"FOREIGN_MARKER": str(invoked)},
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")
+        self.assertIn("not owned", result.stderr)
+        self.assertFalse(invoked.exists())
+
+    def test_full_profile_helpers_respect_custom_zdotdir_and_xdg_state(self):
+        custom_zdot = self.root / "custom zsh dir"
+        custom_zdot.mkdir()
+        (custom_zdot / ".zshrc").symlink_to(self.checkout / ".zshrc")
+        custom_state = self.root / "custom state dir"
+        state_dir = custom_state / "dotfiles"
+        state_dir.mkdir(parents=True)
+        (state_dir / "profile").write_text("full\n")
+        link, _ = self.install_owned_helper(
+            "dotfiles-cli-update",
+            'printf "cli\\n" >> "$ORDER_LOG"',
+        )
+        home_phys = self.home.resolve()
+        (state_dir / "managed-links.tsv").write_text(
+            f"{home_phys}/.local/bin/dotfiles-cli-update\n"
+        )
+        result = self.run_zsh(
+            "update_tools",
+            env={
+                "ZDOTDIR": str(custom_zdot),
+                "XDG_STATE_HOME": str(custom_state),
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ["cli"])
+        self.assertTrue(link.is_symlink())
 
     def test_static_shell_workflow_constraints(self):
         zshrc = (ROOT / ".zshrc").read_text()

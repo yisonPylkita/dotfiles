@@ -162,8 +162,19 @@ canonicalize_target() {
 
 canonicalize_target "$state_home/dotfiles/managed-links.tsv"
 managed_manifest="$NORMALIZED_TARGET"
+state_dir="${managed_manifest%/*}"
+operation_dir="$state_dir/rollback-operation"
 canonicalize_target "$state_home/dotfiles/profile"
 profile_file="$NORMALIZED_TARGET"
+operation_exists=false
+operation_modified=false
+operation_created=false
+op_actions=()
+op_targets=()
+op_sources=()
+op_backups=()
+op_modes=()
+op_digests=()
 previous_links=()
 if [[ -f "$managed_manifest" ]]; then
 	while IFS= read -r previous_link; do
@@ -244,117 +255,360 @@ rollback_owned_obsolete_link() {
 	return 1
 }
 
-perform_rollback() {
-	local failed=false
-	local had_manifest=false
-	local did_work=false
-	local old_target expected current
-	local state_root="${profile_file%/*}"
-	local backup_dirs=()
-	local backup_dir backup_manifest btarget bbackup bmode extra mode
-	local candidate index
-	local is_managed_target
-	local source_index
-	if [[ -f "$managed_manifest" && ! -L "$managed_manifest" ]]; then
-		had_manifest=true
-	fi
-	if [[ "$had_manifest" == true ]]; then
-		did_work=true
-		for old_target in "${previous_links[@]}"; do
-			expected="$(rollback_expected_source "$old_target" || true)"
-			if [[ -z "$expected" ]]; then
-				if [[ -L "$old_target" ]]; then
-					current="$(readlink "$old_target" 2>/dev/null || true)"
-					if rollback_owned_obsolete_link "$current"; then
-						if ! rm -f "$old_target"; then
-							failed=true
-						fi
-					else
-						printf 'Warning: preserving unrecognized manifest path: %s\n' "$old_target" >&2
-					fi
-				elif [[ -e "$old_target" ]]; then
-					printf 'Warning: preserving non-symlink at managed path: %s\n' "$old_target" >&2
-				fi
-				continue
-			fi
-			if [[ ! -L "$old_target" ]]; then
-				if [[ -e "$old_target" ]]; then
-					printf 'Warning: preserving non-symlink at managed path: %s\n' "$old_target" >&2
-				fi
-				continue
-			fi
-			current="$(readlink "$old_target" 2>/dev/null || true)"
-			if [[ "$current" != "$expected" ]]; then
-				printf 'Warning: preserving foreign symlink at %s\n' "$old_target" >&2
-				continue
-			fi
-			if ! rm -f "$old_target"; then
-				failed=true
-			fi
-		done
+read_mode() {
+	local mode
+	if mode="$(stat -f '%Lp' "$1" 2>/dev/null)" && [[ "$mode" =~ ^[0-7]+$ ]]; then
+		printf '%s\n' "$mode"
 	else
-		printf 'No managed dotfiles links manifest found at %s.\n' "$managed_manifest"
+		stat -c '%a' "$1"
 	fi
+}
 
-	if [[ -d "$state_root" ]]; then
-		for candidate in "$state_root"/dotfiles-setup-*; do
-			[[ -d "$candidate" && ! -L "$candidate" ]] || continue
-			backup_dirs+=("$candidate")
-		done
+sha256_file_value() {
+	local output
+	if command -v shasum >/dev/null 2>&1; then
+		output="$(shasum -a 256 "$1")" || return 1
+	else
+		output="$(sha256sum "$1")" || return 1
 	fi
-	for ((index = ${#backup_dirs[@]} - 1; index >= 0; index--)); do
-		backup_dir="${backup_dirs[$index]}"
-		backup_manifest="$backup_dir/manifest.tsv"
-		[[ -f "$backup_manifest" && ! -L "$backup_manifest" ]] || continue
-		while IFS=$'\t' read -r btarget bbackup bmode extra; do
-			[[ -n "$btarget" ]] || continue
-			[[ -z "$extra" ]] || continue
-			[[ -n "$bbackup" ]] || continue
-			is_managed_target=false
-			for ((source_index = 0; source_index < ${#canonical_link_targets[@]}; source_index++)); do
-				if [[ "${canonical_link_targets[$source_index]}" == "$btarget" ]]; then
-					is_managed_target=true
-					break
-				fi
-			done
-			[[ "$is_managed_target" == true ]] || continue
-			case "$bbackup" in
-				"$backup_dir"/originals/*) ;;
-				*) continue ;;
-			esac
-			case "$bbackup" in
-				*"/../"*|*"/..") continue ;;
-			esac
-			[[ -f "$bbackup" || -L "$bbackup" ]] || continue
-			if [[ -n "$bmode" && ! "$bmode" =~ ^[0-7]+$ ]]; then
-				printf 'Warning: preserving backup with invalid recorded mode: %s\n' "$bbackup" >&2
-				continue
-			fi
-			if [[ -e "$btarget" || -L "$btarget" ]]; then
-				continue
-			fi
-			if mv "$bbackup" "$btarget"; then
-				did_work=true
-				mode="$bmode"
-				if [[ -n "$mode" && -f "$btarget" && ! -L "$btarget" ]]; then
-					chmod "$mode" "$btarget" || failed=true
-				fi
-			else
-				failed=true
-			fi
-		done < "$backup_manifest"
-	done
+	printf '%s\n' "${output%% *}"
+}
 
-	if [[ "$failed" == true ]]; then
-		printf 'Error: rollback encountered failures; managed state was retained for retry.\n' >&2
+sha256_string_value() {
+	local output
+	if command -v shasum >/dev/null 2>&1; then
+		output="$(printf '%s' "$1" | shasum -a 256)" || return 1
+	else
+		output="$(printf '%s' "$1" | sha256sum)" || return 1
+	fi
+	printf '%s\n' "${output%% *}"
+}
+
+path_digest() {
+	local path="$1"
+	local target
+	if [[ -L "$path" ]]; then
+		target="$(readlink "$path")" || return 1
+		printf 'link:%s\n' "$(sha256_string_value "$target")"
+	elif [[ -f "$path" ]]; then
+		printf 'file:%s\n' "$(sha256_file_value "$path")"
+	else
 		return 1
 	fi
-	rm -f "$managed_manifest" "$profile_file"
-	if [[ "$did_work" == true ]]; then
-		printf 'Rollback complete; managed links removed and verified backups restored.\n'
-	else
-		printf 'No managed dotfiles state needed rollback.\n'
+}
+
+path_has_parent_components() {
+	case "$1" in
+		*"/../"*|*"/.."|*"/./"*|*"/."|"."|"./") return 0 ;;
+	esac
+	return 1
+}
+
+restore_previous_state_file() {
+	local destination="$1"
+	local snapshot="$2"
+	local present="$3"
+	local temp_file mode
+	if [[ "$present" == present ]]; then
+		[[ -f "$snapshot" && ! -L "$snapshot" ]] || return 1
+		temp_file="$(mktemp "${destination}.restore.XXXXXX")" || return 1
+		if ! cp "$snapshot" "$temp_file"; then
+			rm -f "$temp_file"
+			return 1
+		fi
+		mode="$(read_mode "$snapshot" 2>/dev/null || true)"
+		if [[ -n "$mode" ]] && ! chmod "$mode" "$temp_file"; then
+			rm -f "$temp_file"
+			return 1
+		fi
+		if ! mv -f "$temp_file" "$destination"; then
+			rm -f "$temp_file"
+			return 1
+		fi
+		return 0
 	fi
+	if [[ -e "$destination" || -L "$destination" ]]; then
+		rm -f "$destination" || return 1
+	fi
+	return 0
+}
+
+perform_rollback() {
+	local failed=false
+	local operation_manifest="$operation_dir/links.tsv"
+	local operation_state="$operation_dir/previous-state.tsv"
+	local previous_manifest_snapshot="$operation_dir/previous-managed-links.tsv"
+	local previous_profile_snapshot="$operation_dir/previous-profile"
+	local previous_manifest_present=unknown
+	local previous_profile_present=unknown
+	local state_key state_value state_extra
+	local action target source backup mode digest extra
+	local expected_source canonical_target target_parent target_suffix
+	local backup_dir expected_suffix backup_digest
+	local current target_digest actual_mode
+	local seen_targets=$'\n'
+	if [[ ! -e "$operation_dir" && ! -L "$operation_dir" ]]; then
+		printf 'No recorded dotfiles rollback operation found; leaving links and backups untouched.\n'
+		if [[ -e "$managed_manifest" || -L "$managed_manifest" || -e "$profile_file" || -L "$profile_file" ]]; then
+			printf 'Existing manifest/profile state was left untouched; rollback only reverses changes recorded by setup. Restore historical links manually if needed.\n' >&2
+		fi
+		return 0
+	fi
+	if [[ ! -d "$operation_dir" || -L "$operation_dir" || ! -f "$operation_manifest" || -L "$operation_manifest" || ! -f "$operation_state" || -L "$operation_state" ]]; then
+		printf 'Error: rollback operation state is incomplete or invalid at %s; leaving all links and backups untouched. Review the state manually before retrying.\n' "$operation_dir" >&2
+		return 1
+	fi
+	while IFS=$'\t' read -r state_key state_value state_extra; do
+		[[ -n "$state_key" ]] || continue
+		if [[ -n "$state_extra" ]]; then
+			printf 'Error: malformed rollback previous-state record; leaving links and backups untouched.\n' >&2
+			return 1
+		fi
+		case "$state_key:$state_value" in
+			manifest:present|manifest:absent)
+				if [[ "$previous_manifest_present" != unknown ]]; then
+					printf 'Error: duplicate rollback previous-state manifest record.\n' >&2
+					return 1
+				fi
+				previous_manifest_present="$state_value"
+				;;
+			profile:present|profile:absent)
+				if [[ "$previous_profile_present" != unknown ]]; then
+					printf 'Error: duplicate rollback previous-state profile record.\n' >&2
+					return 1
+				fi
+				previous_profile_present="$state_value"
+				;;
+			*)
+				printf 'Error: invalid rollback previous-state record: %s\n' "$state_key" >&2
+				return 1
+				;;
+		esac
+	done < "$operation_state"
+	if [[ "$previous_manifest_present" == unknown || "$previous_profile_present" == unknown ]]; then
+		printf 'Error: incomplete rollback previous-state record; leaving links and backups untouched.\n' >&2
+		return 1
+	fi
+	if [[ "$previous_manifest_present" == present && ( ! -f "$previous_manifest_snapshot" || -L "$previous_manifest_snapshot" ) ]]; then
+		printf 'Error: previous manifest snapshot is missing or invalid; leaving links and backups untouched.\n' >&2
+		return 1
+	fi
+	if [[ "$previous_profile_present" == present && ( ! -f "$previous_profile_snapshot" || -L "$previous_profile_snapshot" ) ]]; then
+		printf 'Error: previous profile snapshot is missing or invalid; leaving links and backups untouched.\n' >&2
+		return 1
+	fi
+
+	while IFS=$'\t' read -r action target source backup mode digest extra; do
+		[[ -n "$action" ]] || continue
+		if [[ -n "$extra" ]]; then
+			printf 'Warning: preserving ambiguous rollback record with extra fields for target: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		case "$action" in
+			create|replace) ;;
+			*)
+				printf 'Warning: preserving ambiguous rollback record with invalid action: %s\n' "$action" >&2
+				failed=true
+				continue
+				;;
+		esac
+		if [[ -z "$target" || "$target" != /* || -z "$source" || "$source" != /* ]] || \
+			path_has_parent_components "$target" || path_has_parent_components "$source"; then
+			printf 'Warning: preserving ambiguous rollback record with invalid paths: %s %s\n' "$target" "$source" >&2
+			failed=true
+			continue
+		fi
+		if [[ "$seen_targets" == *$'\n'"$target"$'\n'* ]]; then
+			printf 'Warning: preserving duplicate rollback record for target: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		seen_targets="${seen_targets}${target}"$'\n'
+		if ! canonicalize_target "$target" >/dev/null 2>&1 || [[ "$NORMALIZED_TARGET" != "$target" ]]; then
+			printf 'Warning: preserving ambiguous rollback target with unresolved parent directory: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		expected_source="$(rollback_expected_source "$target" || true)"
+		if [[ -z "$expected_source" || "$source" != "$expected_source" ]]; then
+			printf 'Warning: preserving ambiguous rollback record with unexpected source ownership: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		target_parent="${target%/*}"
+		if [[ -z "$target_parent" || ! -d "$target_parent" || -L "$target_parent" ]]; then
+			printf 'Warning: preserving ambiguous rollback target with missing or non-directory parent: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		if [[ "$action" == create ]]; then
+			if [[ "$backup" != "-" || "$mode" != "-" || "$digest" != "-" ]]; then
+				printf 'Warning: preserving ambiguous create record with backup or mode data: %s\n' "$target" >&2
+				failed=true
+				continue
+			fi
+			if [[ -L "$target" ]]; then
+				current="$(readlink "$target" 2>/dev/null || true)"
+				if [[ "$current" != "$source" ]]; then
+					printf 'Warning: preserving non-owned symlink at created target: %s\n' "$target" >&2
+					continue
+				fi
+				if ! rm -f "$target"; then
+					printf 'Warning: failed to remove created link: %s\n' "$target" >&2
+					failed=true
+				fi
+			elif [[ -e "$target" ]]; then
+				printf 'Warning: preserving user file at created target: %s\n' "$target" >&2
+			fi
+			continue
+		fi
+		if [[ -z "$backup" || "$backup" == "-" || "$backup" != /* || -z "$digest" || "$digest" == "-" ]] || \
+			path_has_parent_components "$backup"; then
+			printf 'Warning: preserving ambiguous replace record with invalid backup mapping: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		target_suffix="${target#/}"
+		expected_suffix="originals/$target_suffix"
+		case "$backup" in
+			*/"$expected_suffix") ;;
+			*)
+				printf 'Warning: preserving ambiguous backup mapping for target: %s\n' "$target" >&2
+				failed=true
+				continue
+				;;
+		esac
+		backup_dir="${backup%/"$expected_suffix"}"
+		if [[ "$backup" != "$backup_dir/$expected_suffix" || "${backup_dir%/*}" != "$state_dir" || "${backup_dir##*/}" != dotfiles-setup-* || -L "$backup_dir" || ! -d "$backup_dir" ]]; then
+			printf 'Warning: preserving ambiguous backup directory mapping for target: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		backup_dir="${backup%/*}"
+		if [[ -L "$backup_dir" || ! -d "$backup_dir" ]]; then
+			printf 'Warning: preserving ambiguous backup parent directory for target: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		case "$digest" in
+			file:*)
+				if [[ "$mode" == "-" || ! "$mode" =~ ^[0-7]+$ ]]; then
+					printf 'Warning: preserving ambiguous file backup mode for target: %s\n' "$target" >&2
+					failed=true
+					continue
+				fi
+				;;
+			link:*)
+				if [[ "$mode" != "-" ]]; then
+					printf 'Warning: preserving ambiguous symlink backup mode for target: %s\n' "$target" >&2
+					failed=true
+					continue
+				fi
+				;;
+			*)
+				printf 'Warning: preserving ambiguous backup digest for target: %s\n' "$target" >&2
+				failed=true
+				continue
+				;;
+		esac
+		if [[ -e "$backup" || -L "$backup" ]]; then
+			if [[ -L "$backup" ]]; then
+				backup_digest="$(path_digest "$backup" 2>/dev/null || true)"
+			elif [[ -f "$backup" ]]; then
+				backup_digest="$(path_digest "$backup" 2>/dev/null || true)"
+			else
+				backup_digest=''
+			fi
+			if [[ "$backup_digest" != "$digest" ]]; then
+				printf 'Warning: preserving backup that does not match its recorded target mapping: %s\n' "$backup" >&2
+				failed=true
+				continue
+			fi
+			if [[ -L "$target" ]]; then
+				current="$(readlink "$target" 2>/dev/null || true)"
+				if [[ "$current" != "$source" ]]; then
+					printf 'Warning: preserving foreign symlink at replaced target: %s (original backup remains at %s)\n' "$target" "$backup" >&2
+					failed=true
+					continue
+				fi
+			elif [[ -e "$target" ]]; then
+				printf 'Warning: preserving user file at replaced target: %s (original backup remains at %s)\n' "$target" "$backup" >&2
+				failed=true
+				continue
+			fi
+			if [[ -f "$backup" && ! -L "$backup" && "$mode" != "-" ]]; then
+				if ! chmod "$mode" "$backup"; then
+					printf 'Warning: failed to apply recorded mode to backup: %s\n' "$backup" >&2
+					failed=true
+					continue
+				fi
+			fi
+			if [[ -L "$target" ]]; then
+				if ! rm -f "$target"; then
+					printf 'Warning: failed to remove owned link before restoring backup: %s\n' "$target" >&2
+					failed=true
+					continue
+				fi
+			fi
+			if [[ -e "$target" || -L "$target" ]]; then
+				printf 'Warning: target still present after removing owned link: %s\n' "$target" >&2
+				failed=true
+				continue
+			fi
+			if ! mv "$backup" "$target"; then
+				printf 'Warning: failed to restore backup %s to %s\n' "$backup" "$target" >&2
+				failed=true
+				continue
+			fi
+			target_digest="$(path_digest "$target" 2>/dev/null || true)"
+			if [[ "$target_digest" != "$digest" ]]; then
+				printf 'Warning: restored target does not match recorded backup content: %s\n' "$target" >&2
+				failed=true
+				continue
+			fi
+			if [[ "$mode" != "-" && -f "$target" && ! -L "$target" ]]; then
+				actual_mode="$(read_mode "$target" 2>/dev/null || true)"
+				if [[ "$actual_mode" != "$mode" ]]; then
+					printf 'Warning: restored target mode does not match recorded mode: %s\n' "$target" >&2
+					failed=true
+				fi
+			fi
+			continue
+		fi
+		if [[ -e "$target" || -L "$target" ]]; then
+			target_digest="$(path_digest "$target" 2>/dev/null || true)"
+			if [[ "$target_digest" == "$digest" ]]; then
+				if [[ "$mode" == "-" || ( -f "$target" && ! -L "$target" && "$(read_mode "$target" 2>/dev/null || true)" == "$mode" ) ]]; then
+					continue
+				fi
+			fi
+			printf 'Warning: backup missing and target does not match recorded original state: %s\n' "$target" >&2
+			failed=true
+			continue
+		fi
+		printf 'Warning: backup missing and target is absent; cannot restore original state for: %s\n' "$target" >&2
+		failed=true
+	done < "$operation_manifest"
+
+	if [[ "$failed" == true ]]; then
+		printf 'Error: rollback encountered failures; ambiguous files and backups were left untouched and retry state was retained at %s.\n' "$operation_dir" >&2
+		printf 'Resolve the warnings above manually, then rerun setup-config.sh --rollback.\n' >&2
+		return 1
+	fi
+	if ! restore_previous_state_file "$managed_manifest" "$previous_manifest_snapshot" "$previous_manifest_present"; then
+		printf 'Error: rollback encountered failures while restoring original manifest state; retry state retained at %s.\n' "$operation_dir" >&2
+		return 1
+	fi
+	if ! restore_previous_state_file "$profile_file" "$previous_profile_snapshot" "$previous_profile_present"; then
+		printf 'Error: rollback encountered failures while restoring original profile state; retry state retained at %s.\n' "$operation_dir" >&2
+		return 1
+	fi
+	if ! rm -rf "$operation_dir"; then
+		printf 'Error: rollback encountered failures while cleaning up recorded state at %s; retry state retained.\n' "$operation_dir" >&2
+		return 1
+	fi
+	printf 'Rollback complete; recorded links reversed and verified backups restored.\n'
 	return 0
 }
 
@@ -363,6 +617,224 @@ if [[ "$rollback_mode" == true ]]; then
 		exit 0
 	fi
 	exit 1
+fi
+
+load_operation_record() {
+	local row_action row_target row_source row_backup row_mode row_digest row_extra
+	local state_key state_value state_extra
+	local seen_manifest=false seen_profile=false
+	if [[ ! -d "$operation_dir" || -L "$operation_dir" ]]; then
+		return 1
+	fi
+	if [[ ! -f "$operation_dir/links.tsv" || -L "$operation_dir/links.tsv" || ! -f "$operation_dir/previous-state.tsv" || -L "$operation_dir/previous-state.tsv" ]]; then
+		return 1
+	fi
+	while IFS=$'\t' read -r state_key state_value state_extra; do
+		[[ -n "$state_key" ]] || continue
+		[[ -z "$state_extra" ]] || return 1
+		case "$state_key:$state_value" in
+			manifest:present)
+				[[ "$seen_manifest" == false ]] || return 1
+				seen_manifest=true
+				[[ -f "$operation_dir/previous-managed-links.tsv" && ! -L "$operation_dir/previous-managed-links.tsv" ]] || return 1
+				;;
+			manifest:absent)
+				[[ "$seen_manifest" == false ]] || return 1
+				seen_manifest=true
+				;;
+			profile:present)
+				[[ "$seen_profile" == false ]] || return 1
+				seen_profile=true
+				[[ -f "$operation_dir/previous-profile" && ! -L "$operation_dir/previous-profile" ]] || return 1
+				;;
+			profile:absent)
+				[[ "$seen_profile" == false ]] || return 1
+				seen_profile=true
+				;;
+			*)
+				return 1
+				;;
+		esac
+	done < "$operation_dir/previous-state.tsv"
+	[[ "$seen_manifest" == true && "$seen_profile" == true ]] || return 1
+	while IFS=$'\t' read -r row_action row_target row_source row_backup row_mode row_digest row_extra; do
+		[[ -n "$row_action" ]] || continue
+		[[ -z "$row_extra" ]] || return 1
+		case "$row_action" in
+			create)
+				[[ "$row_backup" == "-" && "$row_mode" == "-" && "$row_digest" == "-" ]] || return 1
+				;;
+			replace)
+				[[ -n "$row_backup" && "$row_backup" != "-" && "$row_backup" == /* && -n "$row_mode" && -n "$row_digest" && "$row_digest" != "-" ]] || return 1
+				[[ "$row_mode" == "-" || "$row_mode" =~ ^[0-7]+$ ]] || return 1
+				case "$row_digest" in
+					file:*) [[ "$row_mode" != "-" ]] || return 1 ;;
+					link:*) [[ "$row_mode" == "-" ]] || return 1 ;;
+					*) return 1 ;;
+				esac
+				;;
+			*)
+				return 1
+				;;
+		esac
+		[[ -n "$row_target" && "$row_target" == /* && -n "$row_source" && "$row_source" == /* ]] || return 1
+		path_has_parent_components "$row_target" && return 1
+		path_has_parent_components "$row_source" && return 1
+		op_actions+=("$row_action")
+		op_targets+=("$row_target")
+		op_sources+=("$row_source")
+		op_backups+=("$row_backup")
+		op_modes+=("$row_mode")
+		op_digests+=("$row_digest")
+	done < "$operation_dir/links.tsv"
+	return 0
+}
+
+write_operation_rows() {
+	local index
+	for ((index = 0; index < ${#op_targets[@]}; index++)); do
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+			"${op_actions[$index]}" "${op_targets[$index]}" "${op_sources[$index]}" \
+			"${op_backups[$index]}" "${op_modes[$index]}" "${op_digests[$index]}"
+	done
+}
+
+record_operation_change() {
+	local action="$1"
+	local target="$2"
+	local source="$3"
+	local backup="$4"
+	local mode="$5"
+	local digest="$6"
+	local index found=-1
+	for ((index = 0; index < ${#op_targets[@]}; index++)); do
+		if [[ "${op_targets[$index]}" == "$target" ]]; then
+			found=$index
+			break
+		fi
+	done
+	if (( found >= 0 )); then
+		if [[ "${op_actions[$found]}" == replace && "$action" == create ]]; then
+			if [[ "${op_sources[$found]}" != "$source" ]]; then
+				op_sources[found]="$source"
+				operation_modified=true
+			fi
+			return 0
+		fi
+		if [[ "${op_actions[$found]}" != "$action" || "${op_sources[$found]}" != "$source" || "${op_backups[$found]}" != "$backup" || "${op_modes[$found]}" != "$mode" || "${op_digests[$found]}" != "$digest" ]]; then
+			op_actions[found]="$action"
+			op_sources[found]="$source"
+			op_backups[found]="$backup"
+			op_modes[found]="$mode"
+			op_digests[found]="$digest"
+			operation_modified=true
+		fi
+		return 0
+	fi
+	op_actions+=("$action")
+	op_targets+=("$target")
+	op_sources+=("$source")
+	op_backups+=("$backup")
+	op_modes+=("$mode")
+	op_digests+=("$digest")
+	operation_modified=true
+}
+
+prepare_operation_record() {
+	local temp_operation temp_file previous_state
+	if [[ "$operation_exists" == true ]]; then
+		[[ "$operation_modified" == true ]] || return 0
+		temp_file="$(mktemp "$operation_dir/.links.XXXXXX")" || return 1
+		if ! write_operation_rows > "$temp_file"; then
+			rm -f "$temp_file"
+			return 1
+		fi
+		if ! chmod 600 "$temp_file"; then
+			rm -f "$temp_file"
+			return 1
+		fi
+		if ! mv -f "$temp_file" "$operation_dir/links.tsv"; then
+			rm -f "$temp_file"
+			return 1
+		fi
+		operation_modified=false
+		return 0
+	fi
+	ensure_directory "$state_dir" || return 1
+	temp_operation="$(mktemp -d "$state_dir/.rollback-operation.XXXXXX")" || return 1
+	if ! chmod 700 "$temp_operation"; then
+		rm -rf "$temp_operation"
+		return 1
+	fi
+	if ! write_operation_rows > "$temp_operation/links.tsv"; then
+		rm -rf "$temp_operation"
+		return 1
+	fi
+	if ! chmod 600 "$temp_operation/links.tsv"; then
+		rm -rf "$temp_operation"
+		return 1
+	fi
+	previous_state="$temp_operation/previous-state.tsv"
+	: > "$previous_state" || {
+		rm -rf "$temp_operation"
+		return 1
+	}
+	if [[ -f "$managed_manifest" && ! -L "$managed_manifest" ]]; then
+		if ! cp -p "$managed_manifest" "$temp_operation/previous-managed-links.tsv"; then
+			rm -rf "$temp_operation"
+			return 1
+		fi
+		printf 'manifest\tpresent\n' >> "$previous_state" || {
+			rm -rf "$temp_operation"
+			return 1
+		}
+	elif [[ -e "$managed_manifest" || -L "$managed_manifest" ]]; then
+		rm -rf "$temp_operation"
+		return 1
+	else
+		printf 'manifest\tabsent\n' >> "$previous_state" || {
+			rm -rf "$temp_operation"
+			return 1
+		}
+	fi
+	if [[ -f "$profile_file" && ! -L "$profile_file" ]]; then
+		if ! cp -p "$profile_file" "$temp_operation/previous-profile"; then
+			rm -rf "$temp_operation"
+			return 1
+		fi
+		printf 'profile\tpresent\n' >> "$previous_state" || {
+			rm -rf "$temp_operation"
+			return 1
+		}
+	elif [[ -e "$profile_file" || -L "$profile_file" ]]; then
+		rm -rf "$temp_operation"
+		return 1
+	else
+		printf 'profile\tabsent\n' >> "$previous_state" || {
+			rm -rf "$temp_operation"
+			return 1
+		}
+	fi
+	if ! chmod 600 "$previous_state"; then
+		rm -rf "$temp_operation"
+		return 1
+	fi
+	if ! mv "$temp_operation" "$operation_dir"; then
+		rm -rf "$temp_operation"
+		return 1
+	fi
+	operation_created=true
+	operation_exists=true
+	operation_modified=false
+	return 0
+}
+
+if [[ -e "$operation_dir" || -L "$operation_dir" ]]; then
+	if ! load_operation_record; then
+		printf 'Error: existing rollback operation state is invalid at %s; refusing to overwrite it. Review the state manually before rerunning setup.\n' "$operation_dir" >&2
+		exit 1
+	fi
+	operation_exists=true
 fi
 
 for ((i = 0; i < ${#seed_sources[@]}; i++)); do
@@ -472,15 +944,6 @@ append_manifest() {
 	printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$backup_dir/manifest.tsv"
 }
 
-read_mode() {
-	local mode
-	if mode="$(stat -f '%Lp' "$1" 2>/dev/null)" && [[ "$mode" =~ ^[0-7]+$ ]]; then
-		printf '%s\n' "$mode"
-	else
-		stat -c '%a' "$1"
-	fi
-}
-
 snapshot_private_entry() {
 	local source="$1"
 	local destination="$backup_dir/private/${source#/}"
@@ -552,6 +1015,9 @@ rollback() {
 	set +e
 	if [[ -n "$ai_temp_file" && ( -e "$ai_temp_file" || -L "$ai_temp_file" ) ]]; then
 		rm -f "$ai_temp_file" || restore_failed=true
+	fi
+	if [[ "$operation_created" == true && -n "$operation_dir" && ( -e "$operation_dir" || -L "$operation_dir" ) ]]; then
+		rm -rf "$operation_dir" || restore_failed=true
 	fi
 	for ((index = ${#undo_seeds[@]} - 1; index >= 0; index--)); do
 		seed="${undo_seeds[$index]}"
@@ -635,6 +1101,10 @@ for ((i = 0; i < ${#link_sources[@]}; i++)); do
 	undo_sources+=("$source")
 	undo_backups+=("$backup")
 	undo_modes+=("$mode")
+	operation_action='create'
+	operation_backup='-'
+	operation_mode='-'
+	operation_digest='-'
 	if [[ -n "$backup" ]]; then
 		ensure_directory "${backup%/*}"
 		mv "$target" "$backup"
@@ -642,9 +1112,17 @@ for ((i = 0; i < ${#link_sources[@]}; i++)); do
 			chmod 600 "$backup"
 		fi
 		append_manifest "$target" "$backup" "$mode"
+		operation_action='replace'
+		operation_backup="$backup"
+		operation_mode="${mode:--}"
+		if ! operation_digest="$(path_digest "$backup")"; then
+			printf 'Error: could not record backup state for %s\n' "$backup" >&2
+			exit 1
+		fi
 	fi
 	ensure_directory "${target%/*}"
 	ln -s "$source" "$target"
+	record_operation_change "$operation_action" "$target" "$source" "$operation_backup" "$operation_mode" "$operation_digest"
 done
 
 for ((i = 0; i < ${#seed_sources[@]}; i++)); do
@@ -673,6 +1151,11 @@ done
 if [[ "$full_setup" == true ]]; then
 	mv -f "$ai_temp_file" "$ai_generated_file"
 	ai_temp_file=''
+fi
+
+if ! prepare_operation_record; then
+	printf 'Error: failed to record rollback operation state; setup changes were rolled back.\n' >&2
+	exit 1
 fi
 
 committed=true

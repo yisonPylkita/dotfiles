@@ -91,7 +91,11 @@ cd ~/dotfiles
 bash ./setup-config.sh --rollback
 ```
 
-Rollback validates each managed entry before acting: it removes only symlinks recorded in `managed-links.tsv` whose target still exactly matches the owning repository source (or an obsolete managed link whose missing target points into this checkout), preserves regular files and foreign symlinks with warnings, and restores backups only when the backup manifest path stays under the matching `originals/` directory, the recorded mode is valid, and the destination is still absent. It removes `profile` and `managed-links.tsv` only after all removals and restorations succeed; failures retain that state for a retry. It never uninstalls Mise tools or packages and never deletes Cargo files, so project pins, unrelated configuration, and existing Cargo binaries remain intact. The command is idempotent, and a second `--rollback` run is a safe no-op. Backup directories under `$XDG_STATE_HOME/dotfiles/dotfiles-setup-*` remain available for inspecting originals.
+Setup records one rollback operation under `$XDG_STATE_HOME/dotfiles/rollback-operation/`: exactly which links that operation newly created or replaced, the corresponding original backups, and snapshots of the prior `managed-links.tsv` and `profile` state. No-change reruns retain that record, and profile changes such as full → minimal do not discard it. Preexisting same-checkout symlinks are not recorded as changes and are preserved; replacing an original file or symlink still records its exact backup path, mode, and content digest.
+
+Rollback reverses only that recorded operation and never searches historical `dotfiles-setup-*` directories. Before unlinking a link it validates the target directory and parent paths, exact expected source ownership, exact backup-to-target mapping under the recorded backup directory, backup type/content digest, and permission modes. It preserves user changes and ambiguous files with warnings; when prior state cannot be established it leaves those files and backups untouched and prints manual guidance. Failures and cleanup failures retain the operation state and unresolved backups for a retry. On success it restores the original `managed-links.tsv`/`profile` state (or removes them when they did not exist before the operation) and removes the recorded operation state. It never uninstalls Mise tools or packages and never deletes Cargo files, so project pins, unrelated configuration, and existing Cargo binaries remain intact. A second `--rollback` run is a safe no-op, and legacy state without a recorded operation is left untouched with manual guidance rather than guessed from historical backups. Backup directories under `$XDG_STATE_HOME/dotfiles/dotfiles-setup-*` remain available for inspecting originals.
+
+Rollback reverses link changes recorded by setup; it does not revert Git code inside an already-linked checkout. To change the code, use Git and rerun setup from the checkout that owns the links. A separate explicit uninstall of tools or packages is a different operation and is not provided by `--rollback`.
 
 After rollback, open a fresh interactive shell or run `hash -r`, then check which binaries and configuration are selected:
 
@@ -101,7 +105,7 @@ mise config ls
 git -C ~/dotfiles status
 ```
 
-The Mise fragment link is gone and `mise config ls` should no longer list `00-dotfiles.toml`. Mise itself and its downloaded tool directories are intentionally left installed by rollback; if your restored shell configuration or custom `PATH` still picks up Mise shims, either keep that behavior intentionally or remove/reorder it yourself after verifying the resolution above. Existing Cargo copies and rustup proxies remain available wherever your restored shell configuration puts `~/.cargo/bin` on `PATH`. Run `bash ./new.bash --gui` (or `setup-config.sh --gui` and `dotfiles-cli-install`) to adopt the migrated configuration again.
+The Mise fragment link is gone when setup created it and `mise config ls` should no longer list `00-dotfiles.toml`; preexisting same-checkout links or restored configuration remain. Mise itself and its downloaded tool directories are intentionally left installed by rollback; if your restored shell configuration or custom `PATH` still picks up Mise shims, either keep that behavior intentionally or remove/reorder it yourself after verifying the resolution above. Existing Cargo copies and rustup proxies remain available wherever your restored shell configuration puts `~/.cargo/bin` on `PATH`. Run `bash ./new.bash --gui` (or `setup-config.sh --gui` and `dotfiles-cli-install`) to adopt the migrated configuration again.
 
 ## Daily commands
 
@@ -158,7 +162,7 @@ ruff check tests
 git diff --check
 ```
 
-The native macOS ARM64 harness runs real `setup-config.sh`, real Mise download/install, the six native ARM64 tools, shell startup and Starship initialization, installed and missing project pins, CLI update dry-run, missing-shim and staged broken-binary repair, and rollback twice in isolated temporary HOME/XDG directories with a copied checkout. It never modifies your real home, Homebrew installation, login shell, fonts, or system packages. Requirements are Apple Silicon macOS, `zsh`, `jq`, `python3`, network access, and a compatible Mise binary (auto-detected or set `MISE_BIN`):
+The native macOS ARM64 harness runs real `setup-config.sh`, real Mise download/install, the six native ARM64 tools, shell startup and Starship initialization, installed and missing project pins, two consecutive real `update_tools` runs, an isolated one-tool upgrade fixture, missing-shim and staged broken-binary repair, and rollback twice in isolated temporary HOME/XDG directories with a copied checkout. The update evidence records elapsed times, executable paths, versions, unchanged hashes and mtimes, and download logs. It never modifies your real home, Homebrew installation, login shell, fonts, or system packages. Requirements are Apple Silicon macOS, `zsh`, `jq`, `python3`, network access, and a compatible Mise binary (auto-detected or set `MISE_BIN`):
 
 ```sh
 EVIDENCE_DIR=/tmp/dotfiles-macos-evidence tests/run-macos-arm64-live.sh

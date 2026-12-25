@@ -56,6 +56,11 @@ if [[ ! -e "$DOTFILES_MISE_CONFIG_FILE" ]]; then
 	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
 	exit 1
 fi
+if ! dotfiles_validate_owned_link "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG"; then
+	printf 'Error: Mise global config fragment is not owned by this dotfiles checkout: %s (expected symlink to %s). Run setup-config.sh --gui to repair it.\n' \
+		"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
+	exit 1
+fi
 
 mise_bin="$(dotfiles_find_mise_candidate || true)"
 if [[ -z "$mise_bin" ]]; then

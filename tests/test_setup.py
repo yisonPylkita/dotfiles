@@ -528,7 +528,7 @@ class SetupConfigTests(unittest.TestCase):
             for path in snapshot_paths
         }
         second = self.run_helper("--rollback")
-        self.assertIn("No managed dotfiles links manifest found", second.stdout)
+        self.assertIn("No recorded dotfiles rollback operation found", second.stdout)
         self.assertNotIn("Rollback complete", second.stdout)
         for path in snapshot_paths:
             value = os.readlink(path) if path.is_symlink() else path.read_bytes()
@@ -563,81 +563,64 @@ class SetupConfigTests(unittest.TestCase):
         self.assertFalse((state_home / "dotfiles/profile").exists())
         self.assertFalse((state_home / "dotfiles/managed-links.tsv").exists())
 
-    def test_rollback_validates_backup_entries_and_preserves_invalid_ones(self):
+    def test_rollback_validates_recorded_backup_before_unlinking_target(self):
         home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.write_bytes(b"valid original restore\n")
+        zshrc.chmod(0o640)
+        zshenv = home_phys / ".zshenv"
+        zshenv.write_text("keep other original\n")
+        self.run_helper("--gui")
+
         state_dir = home_phys / ".local/state/dotfiles"
-        state_dir.mkdir(parents=True)
-        targets = {
-            "zshrc": home_phys / ".zshrc",
-            "zshenv": home_phys / ".zshenv",
-            "zprofile": home_phys / ".zprofile",
-            "vimrc": home_phys / ".vimrc",
-            "mise": home_phys / ".config/mise/conf.d/00-dotfiles.toml",
-        }
-        for name, target in targets.items():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source = ROOT / {
-                "zshrc": ".zshrc",
-                "zshenv": ".zshenv",
-                "zprofile": ".zprofile",
-                "vimrc": "nvim/init.vim",
-                "mise": ".config/mise/conf.d/00-dotfiles.toml",
-            }[name]
-            target.symlink_to(source)
+        operation_dir = state_dir / "rollback-operation"
+        links_file = operation_dir / "links.tsv"
+        rows = links_file.read_text().splitlines()
+        backup_dirs = list(state_dir.glob("dotfiles-setup-*"))
+        self.assertEqual(len(backup_dirs), 1)
+        backup = backup_dirs[0] / "originals" / str(zshrc).lstrip("/")
+        self.assertTrue(backup.is_file())
+        tampered = []
+        changed = False
+        for row in rows:
+            fields = row.split("\t")
+            if fields[1] == str(zshrc):
+                fields[4] = "-" if fields[4] != "-" else "600"
+                fields[3] = str(backup_dirs[0] / "originals" / "wrong")
+                changed = True
+            tampered.append("\t".join(fields))
+        self.assertTrue(changed)
+        links_file.write_text("\n".join(tampered) + "\n")
+
+        result = self.run_helper("--rollback", check=False)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rollback encountered failures", result.stderr)
+        self.assertIn("ambiguous", result.stderr)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertEqual(zshenv.read_text(), "keep other original\n")
+        self.assertTrue(backup.is_file())
+        self.assertTrue(links_file.is_file())
+        self.assertTrue((state_dir / "profile").is_file())
+
+    def test_rollback_invalid_record_leaves_ambiguous_state_untouched(self):
+        self.run_helper("--gui")
+        state_dir = self.home.resolve() / ".local/state/dotfiles"
+        operation_dir = state_dir / "rollback-operation"
+        (operation_dir / "previous-state.tsv").write_text("manifest\tabsent\n")
         manifest = state_dir / "managed-links.tsv"
-        manifest.write_text("\n".join(str(target) for target in targets.values()) + "\n")
-        (state_dir / "profile").write_text("full\n")
+        profile = state_dir / "profile"
+        zshrc = self.home / ".zshrc"
 
-        (self.home / ".vimrc").unlink()
-        (self.home / ".vimrc").write_text("preserve current file\n")
-        backup_dir = state_dir / "dotfiles-setup-20260101-000000.abcdefgh"
-        originals = backup_dir / "originals"
-        valid = originals / str(targets["zshrc"]).lstrip("/")
-        valid.parent.mkdir(parents=True)
-        valid.write_bytes(b"valid restore\n")
-        invalid_mode = originals / str(targets["zshenv"]).lstrip("/")
-        invalid_mode.write_text("bad mode\n")
-        traversal = backup_dir / "outside-backup"
-        traversal.write_text("traversal\n")
-        (originals / str(targets["zprofile"]).lstrip("/")).mkdir(parents=True)
-        (originals / str(targets["zprofile"]).lstrip("/") / "nested").write_text("nested\n")
-        unmanaged = originals / "unmanaged-file"
-        unmanaged.write_text("unmanaged\n")
-        backup_dir_other = state_dir / "dotfiles-setup-20260102-000000.abcdefgh"
-        backup_dir_other.mkdir(parents=True)
-        (backup_dir_other / "manifest.tsv").write_text(
-            f"{targets['zshrc']}\t{backup_dir_other}/originals/missing\t640\t\n"
-            f"{targets['zshenv']}\t{backup_dir_other}/originals/../../outside-backup\t640\t\n"
-            f"{targets['zprofile']}\t{backup_dir_other}/originals/not-a-file\t644\t\n"
-            f"{targets['vimrc']}\t{backup_dir_other}/originals/vimrc\t644\t\n"
-            f"{unmanaged}\t{backup_dir_other}/originals/unmanaged-file\t644\t\n"
-            f"{targets['mise']}\t{backup_dir_other}/originals/mise\textra\t644\t\n"
-        )
-        (backup_dir / "manifest.tsv").write_text(
-            f"{targets['zshrc']}\t{valid}\t640\t\n"
-            f"{targets['zshenv']}\t{invalid_mode}\tnot-a-mode\t\n"
-            f"{targets['zprofile']}\t{originals / str(targets['zprofile']).lstrip('/')}\t644\t\n"
-        )
-        (backup_dir_other / "originals").mkdir()
-        other_valid = backup_dir_other / "originals/vimrc"
-        other_valid.write_text("should not restore over current file\n")
-        (backup_dir_other / "originals/not-a-file").mkdir()
+        result = self.run_helper("--rollback", check=False)
 
-        result = self.run_helper("--rollback")
-        self.assertEqual(targets["zshrc"].read_text(), "valid restore\n")
-        self.assertEqual(stat.S_IMODE(targets["zshrc"].stat().st_mode), 0o640)
-        self.assertFalse(targets["zshenv"].exists())
-        self.assertFalse(targets["zprofile"].exists())
-        self.assertEqual(targets["vimrc"].read_text(), "preserve current file\n")
-        self.assertFalse(targets["mise"].exists() or targets["mise"].is_symlink())
-        self.assertEqual(unmanaged.read_text(), "unmanaged\n")
-        self.assertTrue(invalid_mode.is_file())
-        self.assertTrue(traversal.is_file())
-        self.assertTrue((originals / str(targets["zprofile"]).lstrip("/")).is_dir())
-        self.assertTrue(other_valid.is_file())
-        self.assertIn("invalid recorded mode", result.stderr)
-        self.assertFalse(manifest.exists())
-        self.assertFalse((state_dir / "profile").exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete rollback previous-state record", result.stderr)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(profile.is_file())
+        self.assertTrue((operation_dir / "links.tsv").is_file())
 
     def test_rollback_failure_retains_managed_state_for_retry(self):
         self.run_helper("--gui")
@@ -667,6 +650,190 @@ class SetupConfigTests(unittest.TestCase):
         self.assertFalse(manifest.exists())
         self.assertFalse(marker.exists())
         self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_rollback_ignores_unrelated_historical_backup_without_recorded_operation(self):
+        home_phys = self.home.resolve()
+        state_dir = home_phys / ".local/state/dotfiles"
+        state_dir.mkdir(parents=True)
+        zshrc = home_phys / ".zshrc"
+        zshrc.symlink_to(ROOT / ".zshrc")
+        manifest = state_dir / "managed-links.tsv"
+        manifest.write_text(f"{zshrc}\n")
+        zprofile = home_phys / ".zprofile"
+        backup_dir = state_dir / "dotfiles-setup-20260101-000000.historical"
+        backup = backup_dir / "originals" / str(zprofile).lstrip("/")
+        backup.parent.mkdir(parents=True)
+        backup.write_text("unrelated historical zprofile\n")
+        backup.chmod(0o640)
+        historical_manifest = backup_dir / "manifest.tsv"
+        historical_manifest.write_text(f"{zprofile}\t{backup}\t640\n")
+
+        result = self.run_helper("--rollback")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(zprofile.exists() or zprofile.is_symlink())
+        self.assertEqual(backup.read_text(), "unrelated historical zprofile\n")
+        self.assertEqual(historical_manifest.read_text(), f"{zprofile}\t{backup}\t640\n")
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertEqual(manifest.read_text(), f"{zshrc}\n")
+
+    def test_rollback_without_manifest_is_noop_and_preserves_history_twice(self):
+        home_phys = self.home.resolve()
+        state_dir = home_phys / ".local/state/dotfiles"
+        backup_dir = state_dir / "dotfiles-setup-20260101-000000.historical"
+        zshrc = home_phys / ".zshrc"
+        backup = backup_dir / "originals" / str(zshrc).lstrip("/")
+        backup.parent.mkdir(parents=True)
+        backup.write_text("historical zshrc\n")
+        backup.chmod(0o600)
+        historical_manifest = backup_dir / "manifest.tsv"
+        historical_manifest.write_text(f"{zshrc}\t{backup}\t600\n")
+        expected_manifest = historical_manifest.read_text()
+
+        for attempt in (1, 2):
+            result = self.run_helper("--rollback")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(zshrc.exists() or zshrc.is_symlink())
+            self.assertTrue(backup.is_file(), attempt)
+            self.assertEqual(backup.read_text(), "historical zshrc\n")
+            self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+            self.assertEqual(historical_manifest.read_text(), expected_manifest)
+            self.assertFalse((state_dir / "managed-links.tsv").exists())
+            self.assertFalse((state_dir / "profile").exists())
+
+    def test_rollback_after_full_to_minimal_reverses_recorded_link_changes(self):
+        zshrc = self.home / ".zshrc"
+        zshrc.write_bytes(b"original zshrc before full setup\n")
+        zshrc.chmod(0o640)
+        zprofile = self.home / ".zprofile"
+        zprofile.symlink_to(ROOT / ".zprofile")
+
+        self.run_helper("--gui")
+        self.run_helper()
+        self.assertEqual((self.home / ".local/state/dotfiles/profile").read_text(), "minimal\n")
+        full_only_links = [
+            self.home / ".local/bin/dotfiles-cli-update",
+            self.home / ".config/mise/conf.d/00-dotfiles.toml",
+        ]
+        for link in full_only_links:
+            self.assertTrue(link.is_symlink(), link)
+
+        result = self.run_helper("--rollback")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(zshrc.is_symlink())
+        self.assertEqual(zshrc.read_bytes(), b"original zshrc before full setup\n")
+        self.assertEqual(stat.S_IMODE(zshrc.stat().st_mode), 0o640)
+        self.assertTrue(zprofile.is_symlink())
+        self.assertEqual(os.readlink(zprofile), str(ROOT / ".zprofile"))
+        for link in full_only_links:
+            self.assertFalse(link.exists() or link.is_symlink(), link)
+        self.assertFalse((self.home / ".local/state/dotfiles/managed-links.tsv").exists())
+        self.assertFalse((self.home / ".local/state/dotfiles/profile").exists())
+
+    def test_rollback_preserves_preexisting_symlinks_and_original_state(self):
+        home_phys = self.home.resolve()
+        zshrc = home_phys / ".zshrc"
+        zshrc.symlink_to(ROOT / ".zshrc")
+        zprofile = home_phys / ".zprofile"
+        zprofile.symlink_to(ROOT / ".zprofile")
+        state_dir = home_phys / ".local/state/dotfiles"
+        state_dir.mkdir(parents=True)
+        manifest = state_dir / "managed-links.tsv"
+        manifest.write_text(f"{zshrc}\n")
+        profile = state_dir / "profile"
+        profile.write_text("minimal\n")
+        profile.chmod(0o600)
+
+        self.run_helper("--gui")
+        self.assertEqual(profile.read_text(), "full\n")
+        self.assertTrue((home_phys / ".zshenv").is_symlink())
+        self.assertTrue((home_phys / ".local/bin/dotfiles-cli-update").is_symlink())
+        operation_links = state_dir / "rollback-operation/links.tsv"
+        recorded_links = operation_links.read_bytes()
+        self.run_helper("--gui")
+        self.assertEqual(operation_links.read_bytes(), recorded_links)
+
+        result = self.run_helper("--rollback")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(zshrc.is_symlink())
+        self.assertEqual(os.readlink(zshrc), str(ROOT / ".zshrc"))
+        self.assertTrue(zprofile.is_symlink())
+        self.assertEqual(os.readlink(zprofile), str(ROOT / ".zprofile"))
+        self.assertFalse((home_phys / ".zshenv").exists())
+        self.assertFalse((home_phys / ".local/bin/dotfiles-cli-update").exists())
+        self.assertEqual(manifest.read_text(), f"{zshrc}\n")
+        self.assertEqual(profile.read_text(), "minimal\n")
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o600)
+
+    def test_rollback_preserves_user_file_at_replaced_original_and_retries(self):
+        zshrc = self.home / ".zshrc"
+        zshrc.write_bytes(b"original before setup\n")
+        zshrc.chmod(0o640)
+        self.run_helper()
+        zshrc.unlink()
+        zshrc.write_text("user changed after setup\n")
+        state_dir = self.home.resolve() / ".local/state/dotfiles"
+        backup_dir = next(state_dir.glob("dotfiles-setup-*"))
+        backup = backup_dir / "originals" / str(zshrc.resolve()).lstrip("/")
+
+        result = self.run_helper("--rollback", check=False)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("preserving user file at replaced target", result.stderr)
+        self.assertIn(str(backup), result.stderr)
+        self.assertEqual(zshrc.read_text(), "user changed after setup\n")
+        self.assertTrue(backup.is_file())
+        self.assertTrue((state_dir / "rollback-operation/links.tsv").is_file())
+        self.assertTrue((state_dir / "profile").is_file())
+
+        zshrc.unlink()
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertFalse(zshrc.is_symlink())
+        self.assertEqual(zshrc.read_bytes(), b"original before setup\n")
+        self.assertEqual(stat.S_IMODE(zshrc.stat().st_mode), 0o640)
+        self.assertFalse((state_dir / "rollback-operation").exists())
+        self.assertFalse((state_dir / "managed-links.tsv").exists())
+        self.assertFalse((state_dir / "profile").exists())
+
+    def test_rollback_cleanup_failure_preserves_retry_state(self):
+        self.run_helper("--gui")
+        state_dir = self.home.resolve() / ".local/state/dotfiles"
+        zshrc = self.home / ".zshrc"
+        operation_dir = state_dir / "rollback-operation"
+        manifest = state_dir / "managed-links.tsv"
+        profile = state_dir / "profile"
+        shim_dir = self.root / "rollback cleanup failure"
+        shim_dir.mkdir()
+        real_rm = shutil.which("rm")
+        (shim_dir / "rm").write_text(
+            "#!/bin/sh\n"
+            'case "$*" in *rollback-operation*) exit 77;; esac\n'
+            f"exec {shlex.quote(real_rm)} \"$@\"\n"
+        )
+        (shim_dir / "rm").chmod(0o755)
+
+        result = self.run_helper(
+            "--rollback",
+            env={"PATH": str(shim_dir) + os.pathsep + self.env["PATH"]},
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rollback encountered failures", result.stderr)
+        self.assertIn("cleaning up recorded state", result.stderr)
+        self.assertFalse(zshrc.exists() or zshrc.is_symlink())
+        self.assertFalse(manifest.exists())
+        self.assertFalse(profile.exists())
+        self.assertTrue(operation_dir.is_dir())
+
+        retry = self.run_helper("--rollback")
+        self.assertIn("Rollback complete", retry.stdout)
+        self.assertFalse(operation_dir.exists())
+        self.assertFalse(zshrc.exists() or zshrc.is_symlink())
 
 
 if __name__ == "__main__":

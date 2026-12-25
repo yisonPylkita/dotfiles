@@ -50,6 +50,11 @@ if [[ ! -e "$DOTFILES_MISE_CONFIG_FILE" ]]; then
 	printf 'Error: Mise global config fragment is missing: %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
 	exit 1
 fi
+if ! dotfiles_validate_owned_link "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG"; then
+	printf 'Error: Mise global config fragment is not owned by this dotfiles checkout: %s (expected symlink to %s). Run setup-config.sh --gui to repair it.\n' \
+		"$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
+	exit 1
+fi
 
 mise_bin="$(dotfiles_find_mise_candidate || true)"
 if [[ -z "$mise_bin" ]]; then
@@ -201,6 +206,29 @@ repair_error() {
 	exit "$status"
 }
 
+repair_restored_error() {
+	local message="$1"
+	local restored_from="$2"
+	local status="${3:-1}"
+	printf 'Error: %s\n' "$message" >&2
+	printf 'The previous installation was restored from %s. Check network access and the upstream release, then rerun setup or dotfiles-cli-install; if the release is unavailable, pin a known working version in .config/mise/conf.d/00-dotfiles.toml.\n' "$restored_from" >&2
+	exit "$status"
+}
+
+repair_recovery_error() {
+	local message="$1"
+	local retained_path="$2"
+	local destination="$3"
+	local status="${4:-1}"
+	local retained_label="${5:-Backup}"
+	printf 'Error: %s\n' "$message" >&2
+	printf 'Recovery required: automatic restoration did not complete; do not assume the previous installation is intact.\n' >&2
+	printf '%s retained at: %s\n' "$retained_label" "$retained_path" >&2
+	printf 'Intended destination: %s\n' "$destination" >&2
+	printf 'Move the retained copy back to the intended destination manually after clearing any failed replacement, then rerun setup or dotfiles-cli-install. Do not remove the retained copy or use a destructive force reinstall.\n' >&2
+	exit "$status"
+}
+
 repair_managed_tool() {
 	local tool="$1"
 	local version="$2"
@@ -331,38 +359,66 @@ repair_managed_tool() {
 			repair_error "cannot prepare a backup path next to $install_path."
 		}
 		if ! mv "$install_path" "$backup_path"; then
+			if [[ -e "$install_path" || -L "$install_path" ]]; then
+				rm -rf "$new_path" "$stage_root"
+				repair_error "failed to move the broken installation of $tool@$version aside."
+			fi
+			if [[ -e "$backup_path" || -L "$backup_path" ]]; then
+				if mv "$backup_path" "$install_path"; then
+					rm -rf "$new_path" "$stage_root"
+					repair_restored_error "failed to move the broken installation of $tool@$version aside; the previous installation was restored from $backup_path." "$backup_path" 1
+				fi
+				rm -rf "$new_path" "$stage_root"
+				repair_recovery_error "failed to move the broken installation of $tool@$version aside and automatic restoration failed." "$backup_path" "$install_path" 1
+			fi
 			rm -rf "$new_path" "$stage_root"
-			repair_error "failed to move the broken installation of $tool@$version aside."
+			repair_recovery_error "failed to move the broken installation of $tool@$version aside and the previous installation could not be located." "$backup_path" "$install_path" 1
 		fi
 	fi
 	if ! mv "$new_path" "$install_path"; then
 		if [[ -n "$backup_path" && ( -e "$backup_path" || -L "$backup_path" ) ]]; then
-			mv "$backup_path" "$install_path" || true
+			if mv "$backup_path" "$install_path"; then
+				rm -rf "$new_path" "$stage_root"
+				repair_restored_error "failed to place the repaired installation of $tool@$version; the previous installation was restored from $backup_path." "$backup_path" 1
+			fi
+			rm -rf "$new_path" "$stage_root"
+			if [[ -e "$backup_path" || -L "$backup_path" ]]; then
+				repair_recovery_error "failed to place the repaired installation of $tool@$version and automatic restoration failed." "$backup_path" "$install_path" 1
+			fi
+			repair_recovery_error "failed to place the repaired installation of $tool@$version and the backup disappeared during restoration." "$backup_path" "$install_path" 1
 		fi
-		rm -rf "$new_path" "$stage_root"
-		repair_error "failed to place the repaired installation of $tool@$version."
+		rm -rf "$stage_root"
+		repair_recovery_error "failed to place the repaired installation of $tool@$version and no previous backup was available; the staged replacement was retained at $new_path." "$new_path" "$install_path" 1 "Staged replacement"
 	fi
 	new_path=''
 	if validate_managed_command "$mise_bin" "$scratch" "$tool" "$version" "$install_path" "$command"; then
 		if [[ -n "$backup_path" ]]; then
-			rm -rf "$backup_path" || true
+			rm -rf "$backup_path" || printf 'Warning: could not remove repair backup %s\n' "$backup_path" >&2
 		fi
 		rm -rf "$stage_root"
 		return 0
 	fi
-	rm -rf "$install_path" || true
-	if [[ -e "$install_path" || -L "$install_path" ]]; then
-		rm -rf "$stage_root"
-		repair_error "replacement for $tool@$version failed verification and could not be removed; the previous installation remains at $backup_path."
-	fi
 	if [[ -n "$backup_path" && ( -e "$backup_path" || -L "$backup_path" ) ]]; then
-		mv "$backup_path" "$install_path" || {
+		if ! rm -rf "$install_path"; then
 			rm -rf "$stage_root"
-			repair_error "replacement for $tool@$version failed verification and the previous installation could not be restored from $backup_path."
-		}
+			repair_recovery_error "replacement for $tool@$version failed verification and could not be removed; the previous installation remains at $backup_path." "$backup_path" "$install_path" 1
+		fi
+		if [[ -e "$install_path" || -L "$install_path" ]]; then
+			rm -rf "$stage_root"
+			repair_recovery_error "replacement for $tool@$version failed verification and the failed replacement could not be cleared from $install_path." "$backup_path" "$install_path" 1
+		fi
+		if mv "$backup_path" "$install_path"; then
+			rm -rf "$stage_root"
+			repair_restored_error "replacement for $tool@$version failed verification; the previous installation was restored from $backup_path." "$backup_path" 1
+		fi
+		rm -rf "$stage_root"
+		if [[ -e "$backup_path" || -L "$backup_path" ]]; then
+			repair_recovery_error "replacement for $tool@$version failed verification and the previous installation could not be restored." "$backup_path" "$install_path" 1
+		fi
+		repair_recovery_error "replacement for $tool@$version failed verification and the backup disappeared during restoration." "$backup_path" "$install_path" 1
 	fi
 	rm -rf "$stage_root"
-	repair_error "replacement for $tool@$version failed verification; the previous installation was restored."
+	repair_recovery_error "replacement for $tool@$version failed verification and no previous backup exists; the failed replacement remains at $install_path." "$install_path" "$install_path" 1 "Failed replacement"
 }
 
 reshim_status=0
@@ -373,9 +429,9 @@ if ((reshim_status != 0)); then
 fi
 
 verify_active_tools() {
-	local reinstall_needed="$1"
+	local allow_repair="$1"
 	local json status tool version install_path command commands_tsv tools_list repaired
-	repaired="$reinstall_needed"
+	repaired=false
 	status=0
 	json="$(ls_global_json)" || status=$?
 	if ((status != 0)); then
@@ -416,6 +472,11 @@ verify_active_tools() {
 		if validate_managed_command "$mise_bin" "$scratch" "$tool" "$version" "$install_path" "$command"; then
 			continue
 		fi
+		if [[ "$allow_repair" != true ]]; then
+			printf 'Error: managed tool %s@%s still failed verification after a repair attempt; refusing repeated repair attempts.\n' "$tool" "$version" >&2
+			printf 'Check network access and the upstream release, or pin a known working version in .config/mise/conf.d/00-dotfiles.toml, then rerun setup or dotfiles-cli-install.\n' >&2
+			exit 1
+		fi
 		repair_managed_tool "$tool" "$version" "$install_path" "$command"
 		repaired=true
 	done <<< "$installed_entries"
@@ -436,7 +497,7 @@ verify_active_tools() {
 
 VERIFIED_COMMANDS=''
 VERIFIED_ENTRIES=''
-verify_active_tools false
+verify_active_tools true
 commands_tsv="$VERIFIED_COMMANDS"
 
 while IFS=$'\t' read -r tool version install_path; do

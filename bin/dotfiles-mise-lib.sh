@@ -114,6 +114,16 @@ dotfiles_path_is_within() {
 	[[ "$child" == "$parent" || "$child" == "$parent"/* ]]
 }
 
+dotfiles_validate_owned_link() {
+	local link="$1"
+	local source="$2"
+	local resolved_link resolved_source
+	[[ -L "$link" && -f "$link" ]] || return 1
+	resolved_link="$(dotfiles_resolve_path "$link" 2>/dev/null)" || return 1
+	resolved_source="$(dotfiles_resolve_path "$source" 2>/dev/null)" || return 1
+	[[ "$resolved_link" == "$resolved_source" ]]
+}
+
 dotfiles_init_env() {
 	local repo_dir="$1"
 	local xdg_config_home xdg_data_home xdg_cache_home xdg_state_home
@@ -251,8 +261,8 @@ dotfiles_mise_active_entries_tsv() {
 		to_entries[]
 		| .key as $key
 		| .value[]?
-		| select((.installed? // false) == true)
-		| select((.active? // true) == true)
+		| select(.installed? == true)
+		| select(if has("active") then .active == true else true end)
 		| select((.source.path? // "") == $target or (.source.path? // "") == $source or (.source.path? // "") == $canonical)
 		| [$key, (.version // ""), (.install_path // "")] | @tsv
 	'
@@ -264,7 +274,14 @@ dotfiles_mise_managed_keys() {
 	local canonical="$3"
 	jq -r --arg target "$target" --arg source "$source" --arg canonical "$canonical" '
 		to_entries[]
-		| select(([.value[]? | .source.path? // ""] | any(.[]; . == $target or . == $source or . == $canonical)))
+		| select(
+			[
+				.value[]?
+				| select(.installed? == true)
+				| select(if has("active") then .active == true else true end)
+				| select((.source.path? // "") == $target or (.source.path? // "") == $source or (.source.path? // "") == $canonical)
+			] | length > 0
+		)
 		| .key
 	'
 }

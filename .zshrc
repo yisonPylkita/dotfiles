@@ -3,6 +3,10 @@
 
 # Skip all this for non-interactive shells
 [[ -o interactive ]] || return
+_dotfiles_loaded_source="${(%):-%x}"
+if [[ "$_dotfiles_loaded_source" != /* ]]; then
+	_dotfiles_loaded_source="$(pwd -P)/$_dotfiles_loaded_source"
+fi
 typeset -U path PATH
 
 # Node version manager; the system Node remains the default.
@@ -101,9 +105,19 @@ if [[ -z "${EDITOR:-}" ]]; then
 	export EDITOR="$(get_preferred_editor)"
 fi
 
+_dotfiles_manifest_has_helper() {
+	local manifest="$1"
+	local name="$2"
+	local bin_phys
+	grep -Fqx -- "$HOME/.local/bin/$name" "$manifest" 2>/dev/null && return 0
+	bin_phys="$(cd -P "$HOME/.local/bin" 2>/dev/null && pwd -P)" || return 1
+	[[ -n "$bin_phys" ]] || return 1
+	grep -Fqx -- "$bin_phys/$name" "$manifest" 2>/dev/null
+}
+
 _dotfiles_profile_mode() {
 	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-	local state_dir marker manifest marker_value home_phys
+	local state_dir marker manifest marker_value
 	if [[ "$state_home" != /* ]]; then
 		state_home="$HOME/.local/state"
 	fi
@@ -121,11 +135,8 @@ _dotfiles_profile_mode() {
 	fi
 	manifest="$state_dir/managed-links.tsv"
 	if [[ -r "$manifest" ]]; then
-		home_phys="$(cd -P "$HOME" 2>/dev/null && pwd -P)"
-		if [[ -n "$home_phys" ]] && {
-			grep -Fqx -- "$home_phys/.local/bin/dotfiles-cli-update" "$manifest" 2>/dev/null ||
-				grep -Fqx -- "$home_phys/.local/bin/dotfiles-rustup-update" "$manifest" 2>/dev/null
-		}; then
+		if _dotfiles_manifest_has_helper "$manifest" dotfiles-cli-update || \
+			_dotfiles_manifest_has_helper "$manifest" dotfiles-rustup-update; then
 			printf 'full\n'
 			return 0
 		fi
@@ -135,26 +146,60 @@ _dotfiles_profile_mode() {
 	printf 'minimal\n'
 }
 
+_dotfiles_resolve_path() {
+	local target="$1"
+	local link directory
+	local hops=0
+	[[ -n "$target" ]] || return 1
+	[[ "$target" == /* ]] || target="$PWD/$target"
+	while [[ -L "$target" ]]; do
+		hops=$((hops + 1))
+		((hops <= 40)) || return 1
+		link="$(readlink "$target" 2>/dev/null)" || return 1
+		case "$link" in
+			/*) target="$link" ;;
+			*) target="${target:h}/$link" ;;
+		esac
+	done
+	if [[ -d "$target" ]]; then
+		(cd -P -- "$target" 2>/dev/null && pwd -P)
+		return
+	fi
+	[[ -e "$target" ]] || return 1
+	directory="$(cd -P -- "${target:h}" 2>/dev/null && pwd -P)" || return 1
+	if [[ "$directory" == "/" ]]; then
+		printf '/%s\n' "${target:t}"
+	else
+		printf '%s/%s\n' "$directory" "${target:t}"
+	fi
+}
+
+_dotfiles_expected_checkout() {
+	local loaded_file resolved
+	loaded_file="${_dotfiles_loaded_source:-${(%):-%x}}"
+	resolved="$(_dotfiles_resolve_path "$loaded_file")" || return 1
+	[[ -n "$resolved" ]] || return 1
+	printf '%s\n' "${resolved:h}"
+}
+
 _dotfiles_owned_helper() {
 	local helper_path="$1"
 	local name="$2"
 	local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-	local manifest home_phys target
+	local manifest expected_checkout expected_source resolved_helper resolved_expected
 	if [[ "$state_home" != /* ]]; then
 		state_home="$HOME/.local/state"
 	fi
 	manifest="$state_home/dotfiles/managed-links.tsv"
 	[[ -L "$helper_path" && -f "$helper_path" && -x "$helper_path" ]] || return 1
-	target="$(readlink "$helper_path" 2>/dev/null || true)"
-	[[ "$target" == /* ]] || return 1
-	case "$target" in
-		*/bin/"$name") ;;
-		*) return 1 ;;
-	esac
+	expected_checkout="$(_dotfiles_expected_checkout)" || return 1
+	expected_source="$expected_checkout/bin/$name"
+	[[ -f "$expected_source" && -x "$expected_source" ]] || return 1
+	resolved_helper="$(_dotfiles_resolve_path "$helper_path")" || return 1
+	resolved_expected="$(_dotfiles_resolve_path "$expected_source")" || return 1
+	[[ "$resolved_helper" == "$resolved_expected" ]] || return 1
 	if [[ -r "$manifest" ]]; then
-		home_phys="$(cd -P "$HOME" 2>/dev/null && pwd -P)"
-		[[ -n "$home_phys" ]] || return 1
-		grep -Fqx -- "$home_phys/.local/bin/$name" "$manifest" 2>/dev/null || return 1
+		_dotfiles_manifest_has_helper "$manifest" "$name" || return 1
 	fi
 	return 0
 }
@@ -167,7 +212,7 @@ update_rust() {
 	fi
 	helper="$HOME/.local/bin/dotfiles-rustup-update"
 	if ! _dotfiles_owned_helper "$helper" dotfiles-rustup-update; then
-		printf 'Error: full dotfiles profile helper is missing, broken, or not executable: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
+		printf 'Error: full dotfiles profile helper is missing, broken, or not executable, or not owned by the expected checkout: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
 		return 1
 	fi
 	"$helper"
@@ -181,7 +226,7 @@ update_tools() {
 	fi
 	helper="$HOME/.local/bin/dotfiles-cli-update"
 	if ! _dotfiles_owned_helper "$helper" dotfiles-cli-update; then
-		printf 'Error: full dotfiles profile helper is missing, broken, or not executable: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
+		printf 'Error: full dotfiles profile helper is missing, broken, or not executable, or not owned by the expected checkout: %s. Rerun setup --gui to repair it.\n' "$helper" >&2
 		return 1
 	fi
 	"$helper" "$@"

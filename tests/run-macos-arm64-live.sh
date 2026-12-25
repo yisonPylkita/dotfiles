@@ -329,7 +329,7 @@ six_snapshot() {
 		resolved="$(resolve_path "$which_path")"
 		hash="$(shasum -a 256 "$resolved" | awk '{print $1}')"
 		mtime="$(stat -f '%m' "$resolved")"
-		printf '%s\t%s\t%s\t%s\t%s\n' "$command" "$hash" "$mtime" "$which_path" "$resolved"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$which_path" "$resolved"
 	done < "$ls_file" > "$out"
 }
 
@@ -558,16 +558,133 @@ if grep -Eiq 'installing [0-9]+ tools?|installed [0-9]+ tools?|downloading|faile
 	live_fail "missing-pin shell produced download or install evidence"
 fi
 
-live_section "CLI update dry-run with project pin active"
-installs_snapshot > "$evidence_dir/installs-before-update-dry.tsv"
+live_section "Two consecutive real update_tools runs with project pin active"
+installs_snapshot > "$evidence_dir/installs-before-update-tools.tsv"
+mise_cache_snapshot > "$evidence_dir/mise-cache-before-update-tools.tsv"
+six_snapshot "$evidence_dir/six-before-update-tools.tsv"
 installed_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")"
-update_start="$(now_ms)"
-run_full_log update-dry-run bash -c 'cd "$1" && "$2" --dry-run' -- "$installed_project" "$checkout/bin/dotfiles-cli-update"
-update_end="$(now_ms)"
-printf 'update_dry_run_ms=%s\n' "$((update_end - update_start))" >> "$evidence_dir/install-timings.log"
-installs_snapshot > "$evidence_dir/installs-after-update-dry.tsv"
-diff -u "$evidence_dir/installs-before-update-dry.tsv" "$evidence_dir/installs-after-update-dry.tsv" || live_fail "dry-run update changed Mise installs"
-live_assert_eq "$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")" "$installed_project_hash" "project pin file changed by dry-run update"
+: > "$evidence_dir/update-tools-timings.log"
+run_update_tools_live() {
+	local label="$1"
+	local start end
+	start="$(now_ms)"
+	if ! (cd "$installed_project" && env -i "${full_env[@]}" "$zsh_bin" -l -i -c 'typeset -f update_tools >/dev/null || exit 97; update_tools') >"$evidence_dir/$label.log" 2>&1; then
+		tail -120 "$evidence_dir/$label.log" >&2 || true
+		live_fail "$label failed"
+	fi
+	end="$(now_ms)"
+	printf '%s_ms=%s\n' "$label" "$((end - start))" >> "$evidence_dir/update-tools-timings.log"
+	grep -q 'All tools are up to date' "$evidence_dir/$label.log" || live_fail "$label did not report up-to-date tools"
+	if grep -Eq 'downloading|installed [1-9][0-9]* tools?|Upgraded [1-9]|Repairing incomplete Mise installation' "$evidence_dir/$label.log"; then
+		live_fail "$label performed a download, install, upgrade or repair"
+	fi
+}
+run_update_tools_live update-tools-run1
+six_snapshot "$evidence_dir/six-after-update-tools-run1.tsv"
+diff -u "$evidence_dir/six-before-update-tools.tsv" "$evidence_dir/six-after-update-tools-run1.tsv" || live_fail "update_tools run 1 changed managed binaries"
+mise_cache_snapshot > "$evidence_dir/mise-cache-after-update-tools-run1.tsv"
+diff -u "$evidence_dir/mise-cache-before-update-tools.tsv" "$evidence_dir/mise-cache-after-update-tools-run1.tsv" || live_fail "update_tools run 1 changed Mise download cache"
+run_update_tools_live update-tools-run2
+six_snapshot "$evidence_dir/six-after-update-tools-run2.tsv"
+diff -u "$evidence_dir/six-after-update-tools-run1.tsv" "$evidence_dir/six-after-update-tools-run2.tsv" || live_fail "update_tools run 2 changed managed binaries"
+mise_cache_snapshot > "$evidence_dir/mise-cache-after-update-tools-run2.tsv"
+diff -u "$evidence_dir/mise-cache-after-update-tools-run1.tsv" "$evidence_dir/mise-cache-after-update-tools-run2.tsv" || live_fail "update_tools run 2 changed Mise download cache"
+installs_snapshot > "$evidence_dir/installs-after-update-tools.tsv"
+diff -u "$evidence_dir/installs-before-update-tools.tsv" "$evidence_dir/installs-after-update-tools.tsv" || live_fail "update_tools changed Mise installs"
+live_assert_eq "$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")" "$installed_project_hash" "project pin file changed by update_tools"
+update_repair_leftover="$(find "$live_mise_data/installs" -maxdepth 3 -name '.dotfiles-repair-*' -print -quit 2>/dev/null || true)"
+[[ -z "$update_repair_leftover" ]] || live_fail "fast update path staged repair artifacts: $update_repair_leftover"
+
+live_section "Isolated single-tool upgrade fixture"
+fixture="$tmp_root/upgrade-fixture"
+mkdir -p "$fixture/repo/bin" "$fixture/repo/.config/mise/conf.d" "$fixture/config/mise/conf.d" "$fixture/data" "$fixture/cache" "$fixture/home" "$fixture/scratch" "$fixture/state"
+cp "$checkout/bin/dotfiles-cli-install" "$checkout/bin/dotfiles-cli-update" "$checkout/bin/dotfiles-mise-lib.sh" "$fixture/repo/bin/"
+chmod 755 "$fixture/repo/bin/dotfiles-cli-install" "$fixture/repo/bin/dotfiles-cli-update"
+"$python_bin" - "$checkout/.config/mise/conf.d/00-dotfiles.toml" "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" <<'PY'
+from pathlib import Path
+import sys
+src = Path(sys.argv[1]).read_text()
+pinned = src.replace('"aqua:sharkdp/bat"        = "latest"', '"aqua:sharkdp/bat"        = "0.25.0"')
+if pinned == src:
+    raise SystemExit("fixture pin replacement failed")
+Path(sys.argv[2]).write_text(pinned)
+PY
+ln -s "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml" "$fixture/config/mise/conf.d/00-dotfiles.toml"
+fixture_env=(
+	"HOME=$fixture/home"
+	"USER=$user_name"
+	"LOGNAME=$user_name"
+	"SHELL=/bin/bash"
+	"PATH=$live_path"
+	"TERM=xterm-256color"
+	"LANG=en_US.UTF-8"
+	"XDG_CONFIG_HOME=$fixture/config"
+	"XDG_DATA_HOME=$fixture/data"
+	"XDG_CACHE_HOME=$fixture/cache"
+	"XDG_STATE_HOME=$fixture/state"
+	"DOTFILES_MISE_BIN=$mise_bin"
+)
+fixture_ls_tsv="$fixture/tools.tsv"
+refresh_fixture_ls() {
+	env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture/scratch" ls --global --json > "$fixture/ls.json"
+	"$python_bin" - "$fixture/ls.json" > "$fixture_ls_tsv" <<'PY'
+import json
+import sys
+mapping = {
+    "aqua:starship/starship": "starship",
+    "aqua:BurntSushi/ripgrep": "rg",
+    "aqua:lsd-rs/lsd": "lsd",
+    "aqua:sharkdp/bat": "bat",
+    "aqua:gitui-org/gitui": "gitui",
+    "aqua:zellij-org/zellij": "zellij",
+}
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+for key in sorted(mapping):
+    for entry in data.get(key, []):
+        if entry.get("installed") and entry.get("active", True):
+            print(key, entry.get("version", ""), entry.get("install_path", ""), mapping[key], sep="\t")
+PY
+}
+fixture_snapshot() {
+	local out="$1"
+	refresh_fixture_ls
+	while IFS=$'\t' read -r key version install_path command; do
+		local which_path resolved hash mtime
+		which_path="$(env -i "${fixture_env[@]}" "$mise_bin" -C "$fixture/scratch" which --tool "$key@$version" "$command")"
+		resolved="$(resolve_path "$which_path")"
+		hash="$(shasum -a 256 "$resolved" | awk '{print $1}')"
+		mtime="$(stat -f '%m' "$resolved")"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$command" "$version" "$hash" "$mtime" "$which_path" "$resolved"
+	done < "$fixture_ls_tsv" > "$out"
+}
+fixture_start="$(now_ms)"
+if ! env -i "${fixture_env[@]}" bash "$fixture/repo/bin/dotfiles-cli-install" > "$evidence_dir/fixture-install-old.log" 2>&1; then
+	tail -120 "$evidence_dir/fixture-install-old.log" >&2 || true
+	live_fail "isolated fixture install failed"
+fi
+fixture_snapshot "$evidence_dir/fixture-before-upgrade.tsv"
+fixture_install_end="$(now_ms)"
+global_bat_line="$(grep '^bat	' "$evidence_dir/six-before-update-tools.tsv" || true)"
+[[ -n "$global_bat_line" ]] || live_fail "missing main bat snapshot"
+global_bat_version="$(printf '%s\n' "$global_bat_line" | cut -f2)"
+global_bat_hash="$(printf '%s\n' "$global_bat_line" | cut -f3)"
+cp "$checkout/.config/mise/conf.d/00-dotfiles.toml" "$fixture/repo/.config/mise/conf.d/00-dotfiles.toml"
+if ! env -i "${fixture_env[@]}" bash "$fixture/repo/bin/dotfiles-cli-update" > "$evidence_dir/fixture-upgrade.log" 2>&1; then
+	tail -120 "$evidence_dir/fixture-upgrade.log" >&2 || true
+	live_fail "isolated fixture upgrade failed"
+fi
+fixture_upgrade_end="$(now_ms)"
+fixture_snapshot "$evidence_dir/fixture-after-upgrade.tsv"
+before_changed="$(grep -v '^bat	' "$evidence_dir/fixture-before-upgrade.tsv" || true)"
+after_changed="$(grep -v '^bat	' "$evidence_dir/fixture-after-upgrade.tsv" || true)"
+live_assert_eq "$after_changed" "$before_changed" "fixture upgrade changed non-bat tools"
+fixture_bat_line="$(grep '^bat	' "$evidence_dir/fixture-after-upgrade.tsv" || true)"
+[[ -n "$fixture_bat_line" ]] || live_fail "fixture bat missing after upgrade"
+live_assert_eq "$(printf '%s\n' "$fixture_bat_line" | cut -f2)" "$global_bat_version" "fixture bat version"
+live_assert_eq "$(printf '%s\n' "$fixture_bat_line" | cut -f3)" "$global_bat_hash" "fixture bat hash"
+grep -q 'Upgraded 1 tool' "$evidence_dir/fixture-upgrade.log" || live_fail "fixture upgrade log did not report one tool"
+grep -q 'aqua:sharkdp/bat' "$evidence_dir/fixture-upgrade.log" || live_fail "fixture upgrade log did not name bat"
+printf 'fixture_old_install_ms=%s\nfixture_upgrade_ms=%s\n' "$((fixture_install_end - fixture_start))" "$((fixture_upgrade_end - fixture_install_end))" > "$evidence_dir/fixture-timings.log"
 
 live_section "Safe rollback, second rollback and post-rollback resolution"
 installed_project_hash="$("$python_bin" -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$installed_project/mise.toml")"
@@ -597,6 +714,7 @@ live_assert_eq "$(readlink "$foreign_fork")" "/bin/true" "foreign zellij-fork sy
 [[ ! -e "$full_config/zellij/config.kdl" && ! -L "$full_config/zellij/config.kdl" ]] || live_fail "zellij config link was not removed"
 [[ ! -e "$full_state/dotfiles/managed-links.tsv" ]] || live_fail "managed links manifest was not removed"
 [[ ! -e "$full_state/dotfiles/profile" ]] || live_fail "profile marker was not removed"
+[[ ! -e "$full_state/dotfiles/rollback-operation" ]] || live_fail "rollback operation record was not removed"
 live_assert_eq "$(cat "$unrelated_file")" "keep unrelated" "unrelated config preserved"
 live_assert_eq "$(shasum -a 256 "$cargo_bin/rustup" | awk '{print $1}')" "$cargo_hash_before" "Cargo preserved"
 [[ -L "$cargo_bin/cargo" && -L "$cargo_bin/rustc" ]] || live_fail "Cargo proxies were removed"
@@ -633,8 +751,10 @@ for path in "${snapshot_paths[@]}"; do
 	fi
 done
 run_full_log rollback-second bash "$checkout/setup-config.sh" --rollback
-grep -q 'No managed dotfiles links manifest found' "$evidence_dir/rollback-second.log" || live_fail "second rollback did not report missing manifest"
-grep -q 'No managed dotfiles state needed rollback' "$evidence_dir/rollback-second.log" || live_fail "second rollback was not a clean no-op"
+grep -q 'No recorded dotfiles rollback operation found' "$evidence_dir/rollback-second.log" || live_fail "second rollback did not report missing operation"
+if grep -q 'Rollback complete' "$evidence_dir/rollback-second.log"; then
+	live_fail "second rollback was not a clean no-op"
+fi
 : > "$evidence_dir/post-rollback-snapshot-after.tsv"
 for path in "${snapshot_paths[@]}"; do
 	if [[ -L "$path" ]]; then
@@ -655,7 +775,9 @@ printf 'Managed tools:\n'
 cat "$evidence_dir/full-tools-versions.log"
 printf 'Install and update timings:\n'
 cat "$evidence_dir/install-timings.log"
-printf 'Exclusion: the native macOS harness runs real setup-config, Mise downloads and native ARM64 tools, shell startup, update dry-run, repair and rollback in isolated HOME/XDG directories; it does not run Homebrew/apt bootstrap, login-shell changes, font installs or system package upgrades.\n' > "$evidence_dir/exclusions.log"
+cat "$evidence_dir/update-tools-timings.log"
+cat "$evidence_dir/fixture-timings.log"
+printf 'Exclusion: the native macOS harness runs real setup-config, Mise downloads and native ARM64 tools, shell startup, two real update_tools runs, isolated one-tool upgrade, repair and rollback in isolated HOME/XDG directories; it does not run Homebrew/apt bootstrap, login-shell changes, font installs or system package upgrades.\n' > "$evidence_dir/exclusions.log"
 printf 'Exclusions:\n'
 cat "$evidence_dir/exclusions.log"
 printf 'Evidence directory: %s\n' "$evidence_dir"
