@@ -539,9 +539,9 @@ install_mpv_defaults() {
 		"local.dotfiles.divx"
 	]'
 	local imported='[
-		{"UTTypeIdentifier":"local.dotfiles.mkv","UTTypeDescription":"Matroska Video","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["mkv"],"public.mime-type":["video/x-matroska"]}},
-		{"UTTypeIdentifier":"local.dotfiles.vob","UTTypeDescription":"DVD Video Object","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["vob"],"public.mime-type":["video/dvd"]}},
-		{"UTTypeIdentifier":"local.dotfiles.divx","UTTypeDescription":"DivX Video","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["divx"],"public.mime-type":["video/divx"]}}
+		{"UTTypeIdentifier":"local.dotfiles.mkv","UTTypeDescription":"Matroska Video","UTTypeIconFile":"document","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["mkv"],"public.mime-type":["video/x-matroska"]}},
+		{"UTTypeIdentifier":"local.dotfiles.vob","UTTypeDescription":"DVD Video Object","UTTypeIconFile":"document","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["vob"],"public.mime-type":["video/dvd"]}},
+		{"UTTypeIdentifier":"local.dotfiles.divx","UTTypeDescription":"DivX Video","UTTypeIconFile":"document","UTTypeConformsTo":["public.movie"],"UTTypeTagSpecification":{"public.filename-extension":["divx"],"public.mime-type":["video/divx"]}}
 	]'
 	mpv_bin="$("$BREW_BIN" --prefix)/bin/mpv"
 	mkdir -p "$HOME/Applications"
@@ -559,7 +559,7 @@ on open selectedFiles
 end open
 APPLESCRIPT
 	cp "$DOTFILES_DIR/assets/mpv-document.icns" "$app/Contents/Resources/document.icns"
-	document_types="$(jq -n --argjson extensions "$extensions" --argjson utis "$utis" '[{CFBundleTypeName: "Video", CFBundleTypeRole: "Viewer", LSHandlerRank: "Default", CFBundleTypeIconFile: "document.icns", CFBundleTypeExtensions: $extensions, LSItemContentTypes: $utis}]')"
+	document_types="$(jq -n --argjson extensions "$extensions" --argjson utis "$utis" '[{CFBundleTypeName: "Video", CFBundleTypeRole: "Viewer", LSHandlerRank: "Default", CFBundleTypeIconFile: "document", CFBundleTypeExtensions: $extensions, LSItemContentTypes: $utis}]')"
 	/usr/bin/plutil -replace CFBundleIdentifier -string local.dotfiles.mpv "$app/Contents/Info.plist"
 	/usr/bin/plutil -replace CFBundleDocumentTypes -json "$document_types" "$app/Contents/Info.plist"
 	/usr/bin/plutil -replace UTImportedTypeDeclarations -json "$imported" "$app/Contents/Info.plist"
