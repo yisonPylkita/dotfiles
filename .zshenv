@@ -29,4 +29,6 @@ fi
 unset mise_data_dir
 export PATH
 
+export DUFS_PORT=8010
+
 [[ -r "$HOME/.zshenv_local" ]] && source "$HOME/.zshenv_local"
