@@ -58,6 +58,13 @@ cd "$HOME"
 
 export DEBIAN_FRONTEND=noninteractive
 
+DUFS_PORT="${DUFS_PORT:-8010}"
+if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
+	printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
+	exit 64
+fi
+export DUFS_PORT
+
 RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
 optional_failed=false
@@ -333,7 +340,7 @@ elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
 	if [[ "$GUI_SETUP" == true ]]; then
 		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
 		ensure_brew_formulas \
-			neovim fzf git-lfs python node fnm direnv uv mpv
+			neovim fzf git-lfs python node fnm direnv uv mpv dufs
 		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
 		ensure_brew_cask ghostty
 		echo "${BLUE}Ensuring Mise${RESTORE}"
@@ -515,6 +522,81 @@ install_nerd_font() {
 	fi
 }
 
+install_dufs_service() {
+	local label="local.dotfiles.dufs"
+	local domain
+	local plist="$HOME/Library/LaunchAgents/$label.plist"
+	local dufs_bin serve_dir tmp_plist attempt
+	domain="gui/$(id -u)"
+	dufs_bin="$("$BREW_BIN" --prefix)/bin/dufs"
+	serve_dir="$HOME/Downloads/dufs"
+	if [[ ! -x "$dufs_bin" ]]; then
+		printf 'Error: dufs is not installed at %s\n' "$dufs_bin" >&2
+		return 1
+	fi
+	mkdir -p "$serve_dir" "${plist%/*}"
+	tmp_plist="$(mktemp)"
+	cat > "$tmp_plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$label</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$dufs_bin</string>
+		<string>-b</string>
+		<string>0.0.0.0</string>
+		<string>-p</string>
+		<string>$DUFS_PORT</string>
+		<string>--allow-archive</string>
+		<string>--allow-search</string>
+		<string>--hidden</string>
+		<string>.*,*.parts</string>
+		<string>$serve_dir</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>$HOME/Library/Logs/dufs.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>$HOME/Library/Logs/dufs.err.log</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>
+EOF
+	if [[ -f "$plist" ]] && cmp -s "$tmp_plist" "$plist"; then
+		rm -f "$tmp_plist"
+	else
+		launchctl bootout "$domain/$label" 2>/dev/null || true
+		if ! install -m 0644 "$tmp_plist" "$plist"; then
+			rm -f "$tmp_plist"
+			printf 'Error: could not write %s\n' "$plist" >&2
+			return 1
+		fi
+		rm -f "$tmp_plist"
+	fi
+	if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
+		launchctl enable "$domain/$label" 2>/dev/null || true
+		if ! launchctl bootstrap "$domain" "$plist"; then
+			printf 'Error: could not load dufs LaunchAgent %s\n' "$label" >&2
+			return 1
+		fi
+	fi
+	for ((attempt = 0; attempt < 10; attempt++)); do
+		if launchctl print "$domain/$label" 2>/dev/null | grep -q 'state = running' && curl -fsS -m 2 -o /dev/null "http://127.0.0.1:${DUFS_PORT}/"; then
+			return 0
+		fi
+		sleep 0.5
+	done
+	printf 'Error: dufs LaunchAgent %s is not responding on port %s.\n' "$label" "$DUFS_PORT" >&2
+	return 1
+}
+
 install_mpv_defaults() {
 	local app="$HOME/Applications/mpv.app"
 	local plist="$HOME/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
@@ -582,6 +664,8 @@ if [[ "$GUI_SETUP" == true ]]; then
 	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
 		echo "${BLUE}Installing mpv wrapper and default videos${RESTORE}"
 		install_mpv_defaults
+		echo "${BLUE}Configuring dufs file server on port ${DUFS_PORT}${RESTORE}"
+		install_dufs_service || optional_failed=true
 	fi
 fi
 
