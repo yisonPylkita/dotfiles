@@ -552,6 +552,8 @@ install_dufs_service() {
 		<string>$DUFS_PORT</string>
 		<string>--allow-archive</string>
 		<string>--allow-search</string>
+		<string>--compress</string>
+		<string>none</string>
 		<string>--hidden</string>
 		<string>.*,*.parts</string>
 		<string>$serve_dir</string>
