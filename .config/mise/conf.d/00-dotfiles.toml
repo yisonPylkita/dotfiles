@@ -10,3 +10,4 @@
 jobs = 8
 fetch_remote_versions_cache = "1h"
 minimum_release_age = "24h"
+locked_scopes = ["project", "system"]
