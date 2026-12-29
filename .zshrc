@@ -95,7 +95,7 @@ _dotfiles_helper_present() {
 
 update_rust() {
 	if ! _dotfiles_helper_present dotfiles-rustup-update; then
-		printf 'Error: %s is not installed. Run full setup first.\n' "$HOME/.local/bin/dotfiles-rustup-update" >&2
+		printf 'Error: %s is not installed. Run bash ~/dotfiles/new.bash first.\n' "$HOME/.local/bin/dotfiles-rustup-update" >&2
 		return 1
 	fi
 	"$HOME/.local/bin/dotfiles-rustup-update"
@@ -103,7 +103,7 @@ update_rust() {
 
 update_tools() {
 	if ! _dotfiles_helper_present dotfiles-cli-update; then
-		printf 'Error: %s is not installed. Run full setup first.\n' "$HOME/.local/bin/dotfiles-cli-update" >&2
+		printf 'Error: %s is not installed. Run bash ~/dotfiles/new.bash first.\n' "$HOME/.local/bin/dotfiles-cli-update" >&2
 		return 1
 	fi
 	"$HOME/.local/bin/dotfiles-cli-update" "$@"
@@ -155,7 +155,7 @@ alias gcm="git checkout main"
 alias cr='git rev-parse --is-inside-work-tree >/dev/null 2>&1 && cd "$(git rev-parse --show-toplevel)"'
 
 # direnv
-if command -v direnv >/dev/null 2>&1; then
+if ! command -v mise >/dev/null 2>&1 && command -v direnv >/dev/null 2>&1; then
 	eval "$(direnv hook zsh)"
 fi
 

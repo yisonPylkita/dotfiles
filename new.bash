@@ -22,15 +22,21 @@
 #   bash <(curl -fsSL https://yisonpylkita.github.io/new.bash) --gui
 
 GUI_SETUP=false
+DUFS_SETUP=false
 while (( $# > 0 )); do
 	case "$1" in
 		--gui)
 			GUI_SETUP=true
 			shift
 			;;
+		--dufs)
+			DUFS_SETUP=true
+			shift
+			;;
 		--help|-h)
-			printf 'Usage: bash ./new.bash [--gui]\n'
-			printf '  --gui          Include the full interactive development environment.\n'
+			printf 'Usage: bash ./new.bash [--gui] [--dufs]\n'
+			printf '  --gui          Add Ghostty, fonts, browser integration and macOS video playback.\n'
+			printf '  --dufs         On macOS, share ~/Downloads/dufs on all IPv4 interfaces without authentication.\n'
 			exit 0
 			;;
 		*)
@@ -57,13 +63,6 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 cd "$HOME"
 
 export DEBIAN_FRONTEND=noninteractive
-
-DUFS_PORT="${DUFS_PORT:-8010}"
-if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
-	printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
-	exit 64
-fi
-export DUFS_PORT
 
 RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
@@ -311,41 +310,44 @@ ensure_mise() {
 	export DOTFILES_MISE_BIN="$MISE_BIN"
 }
 
-if [[ $SYSTEM_TYPE == U* ]]; then
-	echo "${BLUE}Ensuring basic system packages (apt)${RESTORE}"
-	ensure_apt_packages \
-		zsh tmux jq htop curl git ca-certificates unzip
+if [[ $SYSTEM_TYPE == "MacOS" && "$DUFS_SETUP" == true ]]; then
+	DUFS_PORT="${DUFS_PORT:-8010}"
+	if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
+		printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
+		exit 64
+	fi
+fi
 
-	if [[ "$GUI_SETUP" == true ]]; then
-		sync_ai_chrome || exit 1
-		echo "${BLUE}Ensuring development packages (apt)${RESTORE}"
-		ensure_apt_packages \
-			cmake neovim build-essential pkg-config openssl libssl-dev \
-			fzf git-lfs fontconfig python3 python3-venv python3-pip \
-			pipx direnv nodejs npm
-		echo "${BLUE}Ensuring GUI terminal (Ghostty via apt)${RESTORE}"
+if [[ $SYSTEM_TYPE == U* ]]; then
+	echo "${BLUE}Ensuring development packages (apt)${RESTORE}"
+	ensure_apt_packages \
+		zsh tmux jq htop curl git ca-certificates unzip \
+		cmake neovim build-essential pkg-config openssl libssl-dev \
+		fzf git-lfs python3 python3-venv python3-pip pipx nodejs npm
+else
+	ensure_homebrew
+	echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
+	ensure_brew_formulas zsh tmux jq htop neovim fzf git-lfs python node fnm uv
+fi
+
+echo "${BLUE}Ensuring Mise${RESTORE}"
+ensure_mise
+
+if [[ "$GUI_SETUP" == true ]]; then
+	sync_ai_chrome || exit 1
+	if [[ $SYSTEM_TYPE == U* ]]; then
+		ensure_apt_packages fontconfig
 		if ! ensure_apt_packages ghostty; then
 			echo "${BLUE}Ghostty is unavailable in apt; skipping.${RESTORE}"
 		fi
-		echo "${BLUE}Ensuring Mise${RESTORE}"
-		ensure_mise
-	fi
-elif [[ $SYSTEM_TYPE == "MacOS" ]]; then
-	if [[ "$GUI_SETUP" == true ]]; then
-		sync_ai_chrome || exit 1
-	fi
-	ensure_homebrew
-	echo "${BLUE}Ensuring basic CLI tools (brew)${RESTORE}"
-	ensure_brew_formulas zsh tmux jq htop
-	if [[ "$GUI_SETUP" == true ]]; then
-		echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
-		ensure_brew_formulas \
-			neovim fzf git-lfs python node fnm direnv uv mpv dufs
-		echo "${BLUE}Ensuring GUI apps (brew --cask)${RESTORE}"
+	else
+		ensure_brew_formulas mpv
 		ensure_brew_cask ghostty
-		echo "${BLUE}Ensuring Mise${RESTORE}"
-		ensure_mise
 	fi
+fi
+
+if [[ "$DUFS_SETUP" == true && $SYSTEM_TYPE == "MacOS" ]]; then
+	ensure_brew_formulas dufs
 fi
 
 if ! git config --global --get init.defaultBranch >/dev/null 2>&1; then
@@ -355,62 +357,60 @@ if command -v git-lfs >/dev/null 2>&1; then
 	git lfs install
 fi
 
-if [[ "$GUI_SETUP" == true ]]; then
-	echo "${BLUE}Configuring Node.js and fnm${RESTORE}"
-	export PATH="$HOME/.local/bin:$PATH"
-	if [[ $SYSTEM_TYPE == U* ]]; then
-		if ! command -v fnm >/dev/null 2>&1; then
-			# Prebuilt binary; --skip-shell because this repo owns shell config.
-			curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
-		fi
-		export PATH="$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"
-	fi
-
+echo "${BLUE}Configuring Node.js and fnm${RESTORE}"
+export PATH="$HOME/.local/bin:$PATH"
+if [[ $SYSTEM_TYPE == U* ]]; then
 	if ! command -v fnm >/dev/null 2>&1; then
-		echo "fnm is not installed" >&2
-		exit 1
+		# Prebuilt binary; --skip-shell because this repo owns shell config.
+		curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
 	fi
+	export PATH="$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"
+fi
 
-	eval "$(fnm env --shell bash)"
-	if ! command -v node >/dev/null 2>&1 || ! node -e '
-		const major = Number(process.versions.node.split(".")[0]);
-		process.exit(major >= 24 ? 0 : 1);
-	'; then
-		echo "${BLUE}System Node is too old; installing Node 24 LTS with fnm${RESTORE}"
-		fnm install 24
-		fnm default 24
-		fnm use 24
-	fi
+if ! command -v fnm >/dev/null 2>&1; then
+	echo "fnm is not installed" >&2
+	exit 1
+fi
 
-	echo "${BLUE}Installing npm tools${RESTORE}"
-	npm config set prefix "$HOME/.local"
-	ensure_npm_global() {
-		if ! npm list --global --depth=0 "$1" >/dev/null 2>&1; then
-			npm install --global "$1"
-		fi
-	}
+eval "$(fnm env --shell bash)"
+if ! command -v node >/dev/null 2>&1 || ! node -e '
+	const major = Number(process.versions.node.split(".")[0]);
+	process.exit(major >= 24 ? 0 : 1);
+'; then
+	echo "${BLUE}System Node is too old; installing Node 24 LTS with fnm${RESTORE}"
+	fnm install 24
+	fnm default 24
+	fnm use 24
+fi
 
-	if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
-		echo "${BLUE}Installing uv through pipx${RESTORE}"
-		pipx install uv
+echo "${BLUE}Installing npm tools${RESTORE}"
+npm config set prefix "$HOME/.local"
+ensure_npm_global() {
+	if ! npm list --global --depth=0 "$1" >/dev/null 2>&1; then
+		npm install --global "$1"
 	fi
+}
 
-	echo "${BLUE}Installing Rust toolchain${RESTORE}"
-	if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
-		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-	fi
-	# shellcheck source=/dev/null
-	if [[ -r "$HOME/.cargo/env" ]]; then
-		source "$HOME/.cargo/env"
-	fi
+if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
+	echo "${BLUE}Installing uv through pipx${RESTORE}"
+	pipx install uv
+fi
 
-	if ! "$HOME/.cargo/bin/rustup" toolchain list 2>/dev/null | grep -q ' (default)$'; then
-		"$HOME/.cargo/bin/rustup" toolchain install stable
-		"$HOME/.cargo/bin/rustup" default stable
-	fi
-	# Stable is the default; other installed toolchains are kept and reported.
+echo "${BLUE}Installing Rust toolchain${RESTORE}"
+if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
+	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+fi
+# shellcheck source=/dev/null
+if [[ -r "$HOME/.cargo/env" ]]; then
+	source "$HOME/.cargo/env"
+fi
+
+if ! "$HOME/.cargo/bin/rustup" toolchain list 2>/dev/null | grep -q ' (default)$'; then
+	"$HOME/.cargo/bin/rustup" toolchain install stable
 	"$HOME/.cargo/bin/rustup" default stable
 fi
+# Stable is the default; other installed toolchains are kept and reported.
+"$HOME/.cargo/bin/rustup" default stable
 
 echo "${BLUE}Setting up dotfiles${RESTORE}"
 DOTFILES_DIR="$LOCAL_DOTFILES_DIR"
@@ -448,18 +448,18 @@ else
 	bash "$DOTFILES_DIR/setup-config.sh"
 fi
 
-if [[ "$GUI_SETUP" == true ]]; then
-	echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
-	export DOTFILES_MISE_BIN="$MISE_BIN"
-	"$DOTFILES_DIR/bin/dotfiles-cli-install"
-	echo "${BLUE}Configuring OpenCode browser tools${RESTORE}"
-	if ! command -v opencode >/dev/null 2>&1; then
-		if [[ $SYSTEM_TYPE == "MacOS" ]]; then
-			"$BREW_BIN" install opencode || optional_failed=true
-		else
-			ensure_npm_global @opencode/cli || optional_failed=true
-		fi
+echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
+"$DOTFILES_DIR/bin/dotfiles-cli-install"
+echo "${BLUE}Ensuring OpenCode${RESTORE}"
+if ! command -v opencode >/dev/null 2>&1; then
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		"$BREW_BIN" install opencode || optional_failed=true
+	else
+		ensure_npm_global @opencode/cli || optional_failed=true
 	fi
+fi
+
+if [[ "$GUI_SETUP" == true ]]; then
 	if command -v opencode >/dev/null 2>&1; then
 		if ! bash "$HOME/ai-chrome/setup.sh"; then
 			printf 'Error: browser setup failed. Retry: bash ~/ai-chrome/setup.sh\n' >&2
@@ -471,7 +471,7 @@ if [[ "$GUI_SETUP" == true ]]; then
 	fi
 fi
 
-if [[ "$GUI_SETUP" == true ]] && [[ $SYSTEM_TYPE == U* ]]; then
+if [[ $SYSTEM_TYPE == U* ]]; then
 	echo "${BLUE}Setting up fzf shell integration (Ubuntu)${RESTORE}"
 	if [[ ! -d "$HOME/.fzf" ]]; then
 		git clone --depth 1 https://github.com/junegunn/fzf.git "$HOME/.fzf"
@@ -666,9 +666,12 @@ if [[ "$GUI_SETUP" == true ]]; then
 	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
 		echo "${BLUE}Installing mpv wrapper and default videos${RESTORE}"
 		install_mpv_defaults
-		echo "${BLUE}Configuring dufs file server on port ${DUFS_PORT}${RESTORE}"
-		install_dufs_service || optional_failed=true
 	fi
+fi
+
+if [[ "$DUFS_SETUP" == true && $SYSTEM_TYPE == "MacOS" ]]; then
+	echo "${BLUE}Configuring dufs file server on port ${DUFS_PORT}${RESTORE}"
+	install_dufs_service || optional_failed=true
 fi
 
 if [[ -f "$HOME/.config/dotfiles/setup.local.bash" ]]; then

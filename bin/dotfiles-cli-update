@@ -51,7 +51,7 @@ trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 ls_json="$("$mise_bin" -C "$scratch" ls --global --json)"
 managed_tools="$(printf '%s\n' "$ls_json" | dotfiles_mise_managed_keys "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG")"
 if [[ -z "$managed_tools" ]]; then
-	printf 'Error: no dotfiles-managed tools found in %s. Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
+	printf 'Error: no dotfiles-managed tools found in %s. Run setup-config.sh first.\n' "$DOTFILES_MISE_CONFIG_FILE" >&2
 	exit 1
 fi
 

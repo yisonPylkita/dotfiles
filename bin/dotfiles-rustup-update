@@ -29,7 +29,7 @@ cd "$HOME"
 
 rustup_bin="$CARGO_HOME/bin/rustup"
 if [[ ! -x "$rustup_bin" ]]; then
-	printf 'Error: rustup is not installed at %s. Run setup --gui or install rustup first.\n' "$rustup_bin" >&2
+	printf 'Error: rustup is not installed at %s. Run bash ~/dotfiles/new.bash or install rustup first.\n' "$rustup_bin" >&2
 	exit 1
 fi
 

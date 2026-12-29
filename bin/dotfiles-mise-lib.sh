@@ -32,7 +32,7 @@ dotfiles_prepare_cli_environment() {
 		return 1
 	fi
 	if [[ ! -L "$DOTFILES_MISE_CONFIG_FILE" || ! "$DOTFILES_MISE_CONFIG_FILE" -ef "$DOTFILES_TRACKED_CONFIG" ]]; then
-		printf 'Error: Mise global config fragment must be a symlink to the tracked configuration: %s (expected %s). Run setup-config.sh --gui first.\n' "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
+		printf 'Error: Mise global config fragment must be a symlink to the tracked configuration: %s (expected %s). Run setup-config.sh first.\n' "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG" >&2
 		return 1
 	fi
 	if [[ -n "${DOTFILES_MISE_BIN:-}" ]]; then
@@ -44,7 +44,7 @@ dotfiles_prepare_cli_environment() {
 	else
 		mise="$(command -v mise 2>/dev/null || true)"
 		if [[ -z "$mise" || ! -x "$mise" ]]; then
-			printf 'Error: mise is not installed or not found on PATH. Run setup --gui on a full profile or install Mise first.\n' >&2
+			printf 'Error: mise is not installed or not found on PATH. Run bash ~/dotfiles/new.bash or install Mise first.\n' >&2
 			return 1
 		fi
 	fi

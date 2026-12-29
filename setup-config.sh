@@ -3,16 +3,16 @@ set -euo pipefail
 umask 077
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-full_setup=false
+gui_setup=false
 while (( $# > 0 )); do
 	case "$1" in
 		--gui)
-			full_setup=true
+			gui_setup=true
 			shift
 			;;
 		--help|-h)
 			printf 'Usage: setup-config.sh [--gui]\n'
-			printf '  --gui          Include editor, AI, browser, and GUI configuration.\n'
+			printf '  --gui          Include Ghostty and browser configuration.\n'
 			exit 0
 			;;
 		*)
@@ -54,36 +54,37 @@ add_empty "$HOME/.zsh_local"
 add_empty "$HOME/.zshenv_local"
 add_empty "$HOME/.config/dotfiles/setup.local.bash"
 
-if [[ "$full_setup" == true ]]; then
-	add_link "$repo_dir/bin/dotfiles-cli-install" "$HOME/.local/bin/dotfiles-cli-install"
-	add_link "$repo_dir/bin/dotfiles-cli-update" "$HOME/.local/bin/dotfiles-cli-update"
-	add_link "$repo_dir/bin/dotfiles-rustup-update" "$HOME/.local/bin/dotfiles-rustup-update"
-	add_link "$repo_dir/bin/rustup-report" "$HOME/.local/bin/rustup-report"
-	add_link "$repo_dir/bin/zellij-fork" "$HOME/.local/bin/zellij-fork"
-	add_link "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" "$mise_config_dir/conf.d/00-dotfiles.toml"
-	add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
-	add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
-	add_link "$repo_dir/nvim/init.vim" "$HOME/.vimrc"
+add_link "$repo_dir/bin/dotfiles-cli-install" "$HOME/.local/bin/dotfiles-cli-install"
+add_link "$repo_dir/bin/dotfiles-cli-update" "$HOME/.local/bin/dotfiles-cli-update"
+add_link "$repo_dir/bin/dotfiles-rustup-update" "$HOME/.local/bin/dotfiles-rustup-update"
+add_link "$repo_dir/bin/rustup-report" "$HOME/.local/bin/rustup-report"
+add_link "$repo_dir/bin/zellij-fork" "$HOME/.local/bin/zellij-fork"
+add_link "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" "$mise_config_dir/conf.d/00-dotfiles.toml"
+add_link "$repo_dir/.config/zellij/config.kdl" "$config_home/zellij/config.kdl"
+add_link "$repo_dir/nvim/init.vim" "$config_home/nvim/init.vim"
+add_link "$repo_dir/nvim/init.vim" "$HOME/.vimrc"
+add_link "$repo_dir/opencode/plugins/deepseek-pricing/index.ts" "$config_home/opencode/plugins/deepseek-pricing/index.ts"
+add_link "$repo_dir/opencode/plugins/deepseek-pricing/schedule.mjs" "$config_home/opencode/plugins/deepseek-pricing/schedule.mjs"
+add_link "$repo_dir/opencode/plugins/deepseek-pricing/tui.tsx" "$config_home/opencode/plugins/deepseek-pricing/tui.tsx"
+add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$config_home/opencode/skills/system-audit/SKILL.md"
+add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$HOME/.claude/skills/system-audit/SKILL.md"
+add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$HOME/.agents/skills/system-audit/SKILL.md"
+ai_generated_file="$config_home/ai/AGENTS.md"
+add_link "$ai_generated_file" "$HOME/.claude/CLAUDE.md"
+add_link "$ai_generated_file" "$config_home/opencode/AGENTS.md"
+
+mise_fragment_target="$mise_config_dir/conf.d/00-dotfiles.toml"
+if [[ -e "$mise_fragment_target" || -L "$mise_fragment_target" ]]; then
+	if [[ ! -L "$mise_fragment_target" || ! "$mise_fragment_target" -ef "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" ]]; then
+		printf 'Error: refusing to replace unrelated Mise configuration fragment: %s\nMove or remove it, then rerun setup-config.sh.\n' "$mise_fragment_target" >&2
+		exit 1
+	fi
+fi
+
+if [[ "$gui_setup" == true ]]; then
 	add_link "$repo_dir/.config/ghostty/config.ghostty" "$config_home/ghostty/config.ghostty"
 	add_link "$repo_dir/opencode/commands/web-debug.md" "$config_home/opencode/commands/web-debug.md"
-	add_link "$repo_dir/opencode/plugins/deepseek-pricing/index.ts" "$config_home/opencode/plugins/deepseek-pricing/index.ts"
-	add_link "$repo_dir/opencode/plugins/deepseek-pricing/schedule.mjs" "$config_home/opencode/plugins/deepseek-pricing/schedule.mjs"
-	add_link "$repo_dir/opencode/plugins/deepseek-pricing/tui.tsx" "$config_home/opencode/plugins/deepseek-pricing/tui.tsx"
-	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$config_home/opencode/skills/system-audit/SKILL.md"
-	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$HOME/.claude/skills/system-audit/SKILL.md"
-	add_link "$repo_dir/ai/skills/system-audit/SKILL.md" "$HOME/.agents/skills/system-audit/SKILL.md"
 	add_seed "$repo_dir/.config/cd4a/config.json" "$config_home/cd4a/config.json"
-	ai_generated_file="$config_home/ai/AGENTS.md"
-	add_link "$ai_generated_file" "$HOME/.claude/CLAUDE.md"
-	add_link "$ai_generated_file" "$config_home/opencode/AGENTS.md"
-
-	mise_fragment_target="$mise_config_dir/conf.d/00-dotfiles.toml"
-	if [[ -e "$mise_fragment_target" || -L "$mise_fragment_target" ]]; then
-		if [[ ! -L "$mise_fragment_target" || ! "$mise_fragment_target" -ef "$repo_dir/.config/mise/conf.d/00-dotfiles.toml" ]]; then
-			printf 'Error: refusing to replace unrelated Mise configuration fragment: %s\nMove or remove it, then rerun setup-config.sh --gui.\n' "$mise_fragment_target" >&2
-			exit 1
-		fi
-	fi
 fi
 
 backup_root="$state_home/dotfiles/backups"
@@ -129,18 +130,16 @@ seed_file() {
 	chmod 600 "$target"
 }
 
-if [[ "$full_setup" == true ]]; then
-	mkdir -p "${ai_generated_file%/*}"
-	ai_temp_file="$(mktemp "${ai_generated_file%/*}/.AGENTS.md.XXXXXX")"
-	cat "$repo_dir/ai/AGENTS.md" > "$ai_temp_file"
-	ai_local_file="$config_home/ai/AGENTS.local.md"
-	if [[ -s "$ai_local_file" ]]; then
-		printf '\n' >> "$ai_temp_file"
-		cat "$ai_local_file" >> "$ai_temp_file"
-	fi
-	chmod 0444 "$ai_temp_file"
-	mv -f "$ai_temp_file" "$ai_generated_file"
+mkdir -p "${ai_generated_file%/*}"
+ai_temp_file="$(mktemp "${ai_generated_file%/*}/.AGENTS.md.XXXXXX")"
+cat "$repo_dir/ai/AGENTS.md" > "$ai_temp_file"
+ai_local_file="$config_home/ai/AGENTS.local.md"
+if [[ -s "$ai_local_file" ]]; then
+	printf '\n' >> "$ai_temp_file"
+	cat "$ai_local_file" >> "$ai_temp_file"
 fi
+chmod 0444 "$ai_temp_file"
+mv -f "$ai_temp_file" "$ai_generated_file"
 
 for ((i = 0; i < ${#link_sources[@]}; i++)); do
 	link_file "${link_sources[$i]}" "${link_targets[$i]}"
