@@ -8,12 +8,11 @@
 # environment: editors, language runtimes, AI and browser tooling, the GUI
 # terminal, and the Nerd Font.
 #
-# Developer runtimes come from the operating system:
+# System packages come from the operating system:
 #   macOS: Homebrew
 #   Ubuntu: apt
-# Node uses the system LTS unless it is too old for the current tools; in
-# that case fnm installs a newer LTS. Rust is managed by rustup, and the
-# interactive CLI tools are prebuilt Mise-managed binaries.
+# Python comes from the system package manager. Rust is managed by rustup,
+# and the remaining CLI tools and Node.js are prebuilt Mise-managed binaries.
 #
 # Usage:
 #   bash new.bash
@@ -321,13 +320,13 @@ fi
 if [[ $SYSTEM_TYPE == U* ]]; then
 	echo "${BLUE}Ensuring development packages (apt)${RESTORE}"
 	ensure_apt_packages \
-		zsh tmux jq htop curl git ca-certificates unzip \
-		cmake neovim build-essential pkg-config openssl libssl-dev \
-		fzf git-lfs python3 python3-venv python3-pip pipx nodejs npm
+		zsh curl git ca-certificates unzip \
+		cmake build-essential pkg-config libssl-dev \
+		python3
 else
 	ensure_homebrew
 	echo "${BLUE}Ensuring development CLI tools (brew)${RESTORE}"
-	ensure_brew_formulas zsh tmux jq htop neovim fzf git-lfs python node fnm uv
+	ensure_brew_formulas zsh python
 fi
 
 echo "${BLUE}Ensuring Mise${RESTORE}"
@@ -352,48 +351,6 @@ fi
 
 if ! git config --global --get init.defaultBranch >/dev/null 2>&1; then
 	git config --global init.defaultBranch main
-fi
-if command -v git-lfs >/dev/null 2>&1; then
-	git lfs install
-fi
-
-echo "${BLUE}Configuring Node.js and fnm${RESTORE}"
-export PATH="$HOME/.local/bin:$PATH"
-if [[ $SYSTEM_TYPE == U* ]]; then
-	if ! command -v fnm >/dev/null 2>&1; then
-		# Prebuilt binary; --skip-shell because this repo owns shell config.
-		curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
-	fi
-	export PATH="$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"
-fi
-
-if ! command -v fnm >/dev/null 2>&1; then
-	echo "fnm is not installed" >&2
-	exit 1
-fi
-
-eval "$(fnm env --shell bash)"
-if ! command -v node >/dev/null 2>&1 || ! node -e '
-	const major = Number(process.versions.node.split(".")[0]);
-	process.exit(major >= 24 ? 0 : 1);
-'; then
-	echo "${BLUE}System Node is too old; installing Node 24 LTS with fnm${RESTORE}"
-	fnm install 24
-	fnm default 24
-	fnm use 24
-fi
-
-echo "${BLUE}Installing npm tools${RESTORE}"
-npm config set prefix "$HOME/.local"
-ensure_npm_global() {
-	if ! npm list --global --depth=0 "$1" >/dev/null 2>&1; then
-		npm install --global "$1"
-	fi
-}
-
-if [[ $SYSTEM_TYPE == U* ]] && ! command -v uv >/dev/null 2>&1; then
-	echo "${BLUE}Installing uv through pipx${RESTORE}"
-	pipx install uv
 fi
 
 echo "${BLUE}Installing Rust toolchain${RESTORE}"
@@ -450,13 +407,15 @@ fi
 
 echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
 "$DOTFILES_DIR/bin/dotfiles-cli-install"
-echo "${BLUE}Ensuring OpenCode${RESTORE}"
-if ! command -v opencode >/dev/null 2>&1; then
-	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
-		"$BREW_BIN" install opencode || optional_failed=true
-	else
-		ensure_npm_global @opencode/cli || optional_failed=true
-	fi
+mise_data_dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+"$MISE_BIN" reshim
+export PATH="$mise_data_dir/shims:$PATH"
+
+echo "${BLUE}Configuring npm${RESTORE}"
+npm config set prefix "$HOME/.local"
+
+if command -v git-lfs >/dev/null 2>&1; then
+	git lfs install
 fi
 
 if [[ "$GUI_SETUP" == true ]]; then
@@ -468,14 +427,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 	else
 		printf 'Error: OpenCode CLI is not available; skipping browser setup.\n' >&2
 		optional_failed=true
-	fi
-fi
-
-if [[ $SYSTEM_TYPE == U* ]]; then
-	echo "${BLUE}Setting up fzf shell integration (Ubuntu)${RESTORE}"
-	if [[ ! -d "$HOME/.fzf" ]]; then
-		git clone --depth 1 https://github.com/junegunn/fzf.git "$HOME/.fzf"
-		"$HOME/.fzf/install" --all --key-bindings --completion --no-update-rc
 	fi
 fi
 

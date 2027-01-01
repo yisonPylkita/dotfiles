@@ -19,7 +19,6 @@ unset brew_bin
 path=("$HOME/.cargo/bin" $path)
 
 # Keep user-local tools ahead of system tools.
-[[ -d "$HOME/.local/share/fnm" ]] && path=("$HOME/.local/share/fnm" $path)
 path=("$HOME/.local/bin" $path)
 
 mise_data_dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"

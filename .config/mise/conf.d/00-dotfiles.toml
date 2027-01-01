@@ -1,10 +1,18 @@
 [tools]
-"aqua:starship/starship"  = "latest"
-"aqua:BurntSushi/ripgrep" = "latest"
-"aqua:lsd-rs/lsd"        = "latest"
-"aqua:sharkdp/bat"        = "latest"
-"aqua:gitui-org/gitui"    = "latest"
-"aqua:zellij-org/zellij" = "latest"
+"aqua:starship/starship"   = "latest"
+"aqua:BurntSushi/ripgrep"  = "latest"
+"aqua:lsd-rs/lsd"          = "latest"
+"aqua:sharkdp/bat"         = "latest"
+"aqua:zellij-org/zellij"   = "latest"
+"aqua:jqlang/jq"           = "latest"
+"aqua:junegunn/fzf"        = "latest"
+"aqua:neovim/neovim"       = "latest"
+"aqua:git-lfs/git-lfs"     = "latest"
+"aqua:astral-sh/uv"        = "latest"
+"aqua:sst/opencode"        = "latest"
+"aqua:ClementTsang/bottom" = "latest"
+"npm:chrome-devtools-mcp"  = "latest"
+node                       = "latest"
 
 [settings]
 jobs = 8

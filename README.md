@@ -8,7 +8,7 @@ bash ./new.bash --gui
 bash ./new.bash --gui --dufs
 ```
 
-The default setup works over SSH. It installs Zsh, Git and Git LFS, tmux, jq, htop, fzf, Neovim, Rust via rustup, Python and uv, Node.js and fnm, and OpenCode. Mise manages Starship, ripgrep, lsd, bat, GitUI and Zellij. The default setup also links the editor, shell and terminal AI configuration.
+The default setup works over SSH. The system package manager installs Zsh, Python and the build toolchain; Rust comes from rustup. Mise manages Starship, ripgrep, lsd, bat, Zellij, jq, fzf, Neovim, git-lfs, uv, Node.js, OpenCode, bottom and chrome-devtools-mcp. The default setup also links the editor, shell and terminal AI configuration.
 
 | Command | Additions to the default setup |
 | --- | --- |

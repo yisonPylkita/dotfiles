@@ -23,8 +23,8 @@ dotfiles_init_env() {
 dotfiles_prepare_cli_environment() {
 	local action="$1"
 	local mise
-	if ! command -v jq >/dev/null 2>&1; then
-		printf 'Error: jq is required to %s Mise-managed CLI tools.\n' "$action" >&2
+	if ! command -v python3 >/dev/null 2>&1; then
+		printf 'Error: python3 is required to %s Mise-managed CLI tools.\n' "$action" >&2
 		return 1
 	fi
 	if [[ ! -f "$DOTFILES_TRACKED_CONFIG" ]]; then
@@ -58,26 +58,40 @@ dotfiles_mise_declared_tools() {
 	local source="$4"
 	local json
 	json="$("$mise_bin" -C "$scratch" config ls --json)" || return $?
-	printf '%s\n' "$json" | jq -r --arg target "$target" --arg source "$source" '
-		.[]
-		| select(.path == $target or .path == $source)
-		| .tools[]
-	' | sort -u
+	printf '%s\n' "$json" | python3 -c '
+import json
+import sys
+
+target, source = sys.argv[1], sys.argv[2]
+tools = set()
+for entry in json.load(sys.stdin):
+    if entry.get("path") in (target, source):
+        tools.update(entry.get("tools", []))
+for tool in sorted(tools):
+    print(tool)
+' "$target" "$source"
 }
 
 dotfiles_mise_managed_keys() {
 	local target="$1"
 	local source="$2"
-	jq -r --arg target "$target" --arg source "$source" '
-		to_entries[]
-		| select(
-			[
-				.value[]?
-				| select(.installed? == true)
-				| select(if has("active") then .active == true else true end)
-				| select((.source.path? // "") == $target or (.source.path? // "") == $source)
-			] | length > 0
-		)
-		| .key
-	'
+	python3 -c '
+import json
+import sys
+
+target, source = sys.argv[1], sys.argv[2]
+data = json.load(sys.stdin)
+for key, values in data.items():
+    if not isinstance(values, list):
+        continue
+    for item in values:
+        if not isinstance(item, dict) or item.get("installed") is not True:
+            continue
+        if "active" in item and item.get("active") is not True:
+            continue
+        path = (item.get("source") or {}).get("path") or ""
+        if path in (target, source):
+            print(key)
+            break
+' "$target" "$source"
 }

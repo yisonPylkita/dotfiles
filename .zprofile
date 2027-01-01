@@ -18,7 +18,6 @@ if [[ -n "$mise_shims" ]]; then
   local_paths+=("$mise_shims")
 fi
 local_paths+=("$HOME/.cargo/bin" "$HOME/.local/bin")
-[[ -d "$HOME/.local/share/fnm" ]] && local_paths+=("$HOME/.local/share/fnm")
 if [[ -n "$brew_prefix" ]]; then
   path=("${local_paths[@]}" "$brew_prefix" $path)
 else

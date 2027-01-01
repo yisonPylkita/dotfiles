@@ -5,17 +5,10 @@
 [[ -o interactive ]] || return
 typeset -U path PATH
 
-# Node version manager; the system Node remains the default.
-if command -v fnm >/dev/null 2>&1; then
-	eval "$(fnm env --use-on-cd --shell zsh)"
-fi
-
 # fzf - commands history fuzzy finder. Also interactive files searcher
-# Prefer the cloned fzf (with shell integration) over an older system package.
-if [[ -d "$HOME/.fzf/bin" ]]; then
-	path=("$HOME/.fzf/bin" $path)
+if command -v fzf >/dev/null 2>&1; then
+	eval "$(fzf --zsh)"
 fi
-[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 
 # Rust
 if [[ -r "$HOME/.cargo/env" ]]; then
@@ -144,7 +137,6 @@ sau() {
 	update_tools
 }
 alias sai='sudo apt install'
-alias htop='htop -d10'
 # Docker aliases
 alias dps='docker ps'
 alias dpsa='docker ps --all'
