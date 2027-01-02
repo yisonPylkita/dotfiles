@@ -4,15 +4,21 @@ umask 077
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 gui_setup=false
+dufs_setup=false
 while (( $# > 0 )); do
 	case "$1" in
 		--gui)
 			gui_setup=true
 			shift
 			;;
+		--dufs)
+			dufs_setup=true
+			shift
+			;;
 		--help|-h)
-			printf 'Usage: setup-config.sh [--gui]\n'
+			printf 'Usage: setup-config.sh [--gui] [--dufs]\n'
 			printf '  --gui          Include Ghostty and browser configuration.\n'
+			printf '  --dufs         Include the opt-in Mise dufs fragment.\n'
 			exit 0
 			;;
 		*)
@@ -85,6 +91,17 @@ if [[ "$gui_setup" == true ]]; then
 	add_link "$repo_dir/.config/ghostty/config.ghostty" "$config_home/ghostty/config.ghostty"
 	add_link "$repo_dir/opencode/commands/web-debug.md" "$config_home/opencode/commands/web-debug.md"
 	add_seed "$repo_dir/.config/cd4a/config.json" "$config_home/cd4a/config.json"
+fi
+
+if [[ "$dufs_setup" == true ]]; then
+	dufs_mise_fragment_target="$mise_config_dir/conf.d/10-dotfiles-dufs.toml"
+	if [[ -e "$dufs_mise_fragment_target" || -L "$dufs_mise_fragment_target" ]]; then
+		if [[ ! -L "$dufs_mise_fragment_target" || ! "$dufs_mise_fragment_target" -ef "$repo_dir/.config/mise/conf.d/10-dotfiles-dufs.toml" ]]; then
+			printf 'Error: refusing to replace unrelated Mise configuration fragment: %s\nMove or remove it, then rerun setup-config.sh --dufs.\n' "$dufs_mise_fragment_target" >&2
+			exit 1
+		fi
+	fi
+	add_link "$repo_dir/.config/mise/conf.d/10-dotfiles-dufs.toml" "$dufs_mise_fragment_target"
 fi
 
 backup_root="$state_home/dotfiles/backups"

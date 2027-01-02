@@ -15,7 +15,7 @@ The default setup works over SSH. The system package manager installs Zsh, Pytho
 | --- | --- |
 | `bash new.bash` | None |
 | `bash new.bash --gui` | Ghostty, the Nerd Font, AI Chrome browser integration and, on macOS, mpv with default video associations |
-| `bash new.bash --dufs` | The dufs file server on macOS |
+| `bash new.bash --dufs` | The dufs file server on macOS and Ubuntu, installed through Mise |
 | `bash new.bash --warp` | The Cloudflare WARP client on macOS and Ubuntu, installed without registration or connection |
 | `bash new.bash --gui --dufs --warp` | All of the above |
 
@@ -25,9 +25,9 @@ The flags are independent and additive. Rerunning setup without a flag neither c
 
 `--warp` installs the Cloudflare WARP client only: the `cloudflare-warp` Homebrew cask on macOS or the official Cloudflare apt repository and `cloudflare-warp` package on Ubuntu. It does not register, log in, connect, or change DNS. Register manually with the WARP app or `warp-cli --accept-tos registration new`, then connect with `warp-cli --accept-tos connect`. Omitting the flag leaves any existing WARP installation and service untouched.
 
-### Network sharing with dufs on macOS
+### dufs file server with --dufs
 
-`--dufs` installs dufs and starts the `local.dotfiles.dufs` LaunchAgent immediately and at login. It serves `~/Downloads/dufs` on all IPv4 interfaces without authentication. Anyone who can reach the port can search and download files, including ZIP archives without compression. The port defaults to `8010`. Set `DUFS_PORT` when running setup to override it. Omitting the flag leaves any existing installation and service untouched. `--dufs` is macOS-only; on Ubuntu it prints a skip message and changes nothing.
+`--dufs` links the opt-in Mise fragment `.config/mise/conf.d/10-dotfiles-dufs.toml`, so Mise installs `github:sigoden/dufs`; Mise is the only installation method for dufs. Setup then enables a service that serves `~/Downloads/dufs` on all IPv4 interfaces without authentication: the `local.dotfiles.dufs` LaunchAgent on macOS or the `dufs.service` systemd user service with lingering enabled on Ubuntu. Anyone who can reach the port can search and download files, including ZIP archives without compression. The port defaults to `8010`. Set `DUFS_PORT` when running setup to override it. Omitting the flag leaves any existing installation and service untouched.
 
 ### Remote bootstrap commands
 
@@ -49,7 +49,7 @@ Setup links tracked files individually and backs up any displaced files under `$
 
 ## Mise and daily commands
 
-Managed CLI tools are declared in `.config/mise/conf.d/00-dotfiles.toml` and installed through Mise. Edit that fragment and rerun setup to add a tool. The installed fragment must be a symlink to this checkout's tracked file; setup refuses to replace an unrelated fragment.
+Managed CLI tools are declared in `.config/mise/conf.d/00-dotfiles.toml` and installed through Mise. Opt-in flags may link additional fragments such as `.config/mise/conf.d/10-dotfiles-dufs.toml`. Edit those fragments and rerun setup to add a tool. Installed fragments must be symlinks to this checkout's tracked files; setup refuses to replace unrelated fragments.
 
 | Command | Behavior |
 | --- | --- |

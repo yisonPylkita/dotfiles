@@ -42,7 +42,7 @@ while (( $# > 0 )); do
 		--help|-h)
 			printf 'Usage: bash ./new.bash [--gui] [--dufs] [--warp]\n'
 			printf '  --gui          Add Ghostty, fonts, browser integration and macOS video playback.\n'
-			printf '  --dufs         On macOS, share ~/Downloads/dufs on all IPv4 interfaces without authentication.\n'
+			printf '  --dufs         Share ~/Downloads/dufs on all IPv4 interfaces without authentication via Mise-managed dufs.\n'
 			printf '  --warp         Install the Cloudflare WARP client without registering or connecting it.\n'
 			exit 0
 			;;
@@ -474,14 +474,10 @@ ensure_mise() {
 }
 
 if [[ "$DUFS_SETUP" == true ]]; then
-	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
-		DUFS_PORT="${DUFS_PORT:-8010}"
-		if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
-			printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
-			exit 64
-		fi
-	else
-		echo "${BLUE}dufs setup is supported only on macOS; skipping.${RESTORE}"
+	DUFS_PORT="${DUFS_PORT:-8010}"
+	if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
+		printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
+		exit 64
 	fi
 fi
 
@@ -516,10 +512,6 @@ if [[ "$GUI_SETUP" == true ]]; then
 		ensure_brew_formulas mpv
 		ensure_brew_cask ghostty
 	fi
-fi
-
-if [[ "$DUFS_SETUP" == true && $SYSTEM_TYPE == "MacOS" ]]; then
-	ensure_brew_formulas dufs
 fi
 
 if [[ "$WARP_SETUP" == true ]]; then
@@ -581,11 +573,14 @@ if [[ ! -f "$DOTFILES_DIR/setup-config.sh" ]]; then
 	exit 1
 fi
 
+setup_config_args=()
 if [[ "$GUI_SETUP" == true ]]; then
-	bash "$DOTFILES_DIR/setup-config.sh" --gui
-else
-	bash "$DOTFILES_DIR/setup-config.sh"
+	setup_config_args+=(--gui)
 fi
+if [[ "$DUFS_SETUP" == true ]]; then
+	setup_config_args+=(--dufs)
+fi
+bash "$DOTFILES_DIR/setup-config.sh" "${setup_config_args[@]}"
 
 echo "${BLUE}Installing Mise-managed CLI tools${RESTORE}"
 "$DOTFILES_DIR/bin/dotfiles-cli-install"
@@ -661,10 +656,10 @@ install_dufs_service() {
 	local plist="$HOME/Library/LaunchAgents/$label.plist"
 	local dufs_bin serve_dir tmp_plist attempt launchctl_status
 	domain="gui/$(id -u)"
-	dufs_bin="$("$BREW_BIN" --prefix)/bin/dufs"
+	dufs_bin="$(command -v dufs 2>/dev/null || true)"
 	serve_dir="$HOME/Downloads/dufs"
-	if [[ ! -x "$dufs_bin" ]]; then
-		printf 'Error: dufs is not installed at %s\n' "$dufs_bin" >&2
+	if [[ -z "$dufs_bin" || ! -x "$dufs_bin" ]]; then
+		printf 'Error: dufs is not installed. Run setup with --dufs and ensure Mise installed github:sigoden/dufs.\n' >&2
 		return 1
 	fi
 	mkdir -p "$serve_dir" "${plist%/*}"
@@ -730,6 +725,68 @@ EOF
 		sleep 0.5
 	done
 	printf 'Error: dufs LaunchAgent %s is not responding on port %s.\n' "$label" "$DUFS_PORT" >&2
+	return 1
+}
+
+install_dufs_service_linux() {
+	local service_dir="$HOME/.config/systemd/user"
+	local service_file="$service_dir/dufs.service"
+	local dufs_bin serve_dir tmp_service attempt changed=false
+	dufs_bin="$(command -v dufs 2>/dev/null || true)"
+	if [[ -z "$dufs_bin" || ! -x "$dufs_bin" ]]; then
+		printf 'Error: dufs is not installed. Run setup with --dufs and ensure Mise installed github:sigoden/dufs.\n' >&2
+		return 1
+	fi
+	serve_dir="$HOME/Downloads/dufs"
+	mkdir -p "$serve_dir" "$service_dir"
+	tmp_service="$(mktemp)"
+	cat > "$tmp_service" <<EOF
+[Unit]
+Description=dotfiles dufs file server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=$dufs_bin -b 0.0.0.0 -p $DUFS_PORT --allow-archive --allow-search --compress none --hidden .*,*.parts "$serve_dir"
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+EOF
+	if [[ -f "$service_file" ]] && cmp -s "$tmp_service" "$service_file"; then
+		rm -f "$tmp_service"
+	else
+		if ! install -m 0644 "$tmp_service" "$service_file"; then
+			rm -f "$tmp_service"
+			printf 'Error: could not write %s\n' "$service_file" >&2
+			return 1
+		fi
+		rm -f "$tmp_service"
+		changed=true
+		if ! systemctl --user daemon-reload; then
+			printf 'Error: systemctl --user daemon-reload failed.\n' >&2
+			return 1
+		fi
+	fi
+	if ! sudo loginctl enable-linger "$(id -un)"; then
+		printf 'Error: could not enable systemd lingering for dufs.service.\n' >&2
+		return 1
+	fi
+	if ! systemctl --user enable --now dufs.service; then
+		printf 'Error: could not enable dufs.service.\n' >&2
+		return 1
+	fi
+	if [[ "$changed" == true ]] && ! systemctl --user restart dufs.service; then
+		printf 'Error: could not restart dufs.service.\n' >&2
+		return 1
+	fi
+	for ((attempt = 0; attempt < 10; attempt++)); do
+		if systemctl --user is-active --quiet dufs.service && curl -fsS -m 2 -o /dev/null "http://127.0.0.1:${DUFS_PORT}/"; then
+			return 0
+		fi
+		sleep 0.5
+	done
+	printf 'Error: dufs.service is not responding on port %s.\n' "$DUFS_PORT" >&2
 	return 1
 }
 
@@ -803,9 +860,13 @@ if [[ "$GUI_SETUP" == true ]]; then
 	fi
 fi
 
-if [[ "$DUFS_SETUP" == true && $SYSTEM_TYPE == "MacOS" ]]; then
+if [[ "$DUFS_SETUP" == true ]]; then
 	echo "${BLUE}Configuring dufs file server on port ${DUFS_PORT}${RESTORE}"
-	install_dufs_service || optional_failed=true
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		install_dufs_service || optional_failed=true
+	else
+		install_dufs_service_linux || optional_failed=true
+	fi
 fi
 
 if [[ -f "$HOME/.config/dotfiles/setup.local.bash" ]]; then

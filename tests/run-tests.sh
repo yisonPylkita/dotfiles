@@ -156,7 +156,7 @@ EOF
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >> "$TEST_LOG"
 first="${1:-}"
-if [[ "$first" == "chsh" || "$first" == "enable" || "$first" == "bootout" ]]; then
+if [[ "$first" == "chsh" || "$first" == "enable" || "$first" == "bootout" || "$first" == "loginctl" ]]; then
 	exit 0
 fi
 if [[ "$first" == "apt-get" ]]; then
@@ -359,6 +359,17 @@ case "${1:-}" in
 	*) exit 0 ;;
 esac
 EOF
+	write_stub "$SANDBOX/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$TEST_LOG"
+exit 0
+EOF
+	mkdir -p "$SANDBOX/home/.local/share/mise/shims"
+	write_stub "$SANDBOX/home/.local/share/mise/shims/dufs" <<'EOF'
+#!/usr/bin/env bash
+printf 'dufs %s\n' "$*" >> "$TEST_LOG"
+exit 0
+EOF
 }
 
 run_new_bash() {
@@ -412,6 +423,7 @@ test_macos_additive_flags() {
 	assert_output_contains "All done"
 	assert_log_contains "setup-config "
 	assert_log_absent "setup-config --gui"
+	assert_log_absent "setup-config --dufs"
 	assert_log_absent "cloudflare-warp"
 	assert_log_absent "dufs"
 	assert_log_absent "ghostty"
@@ -429,11 +441,14 @@ test_macos_additive_flags() {
 
 	run_new_bash --dufs
 	assert_status 0
-	assert_log_contains "brew list --formula dufs"
+	assert_log_contains "setup-config --dufs"
 	assert_log_contains "launchctl bootstrap"
+	assert_log_absent "brew list --formula dufs"
 	assert_log_absent "cloudflare-warp"
 	assert_log_absent "ghostty"
 	assert_log_absent "setup-config --gui"
+	[[ -f "$SANDBOX/home/Library/LaunchAgents/local.dotfiles.dufs.plist" ]] || fail "dufs LaunchAgent plist missing"
+	grep -qF "<string>$SANDBOX/home/.local/share/mise/shims/dufs</string>" "$SANDBOX/home/Library/LaunchAgents/local.dotfiles.dufs.plist" || fail "LaunchAgent does not use the Mise dufs shim"
 
 	run_new_bash
 	assert_status 0
@@ -442,6 +457,7 @@ test_macos_additive_flags() {
 	assert_log_absent "ghostty"
 	assert_log_absent "launchctl"
 	assert_log_absent "setup-config --gui"
+	assert_log_absent "setup-config --dufs"
 	assert_log_absent "rm "
 	pass "macOS flags are additive and no-flag reruns touch nothing"
 }
@@ -469,11 +485,17 @@ test_linux_warp_repository() {
 	TEST_UNINSTALLED=''
 	run_new_bash --dufs
 	assert_status 0
-	assert_output_contains "dufs setup is supported only on macOS; skipping."
-	assert_log_absent "launchctl"
+	assert_output_contains "Configuring dufs file server on port 8010"
+	assert_log_contains "setup-config --dufs"
+	assert_log_contains "systemctl --user enable --now dufs.service"
+	assert_log_contains "sudo loginctl enable-linger"
 	assert_log_absent "apt-get install -y dufs"
+	assert_log_absent "brew"
+	assert_log_absent "launchctl"
 	assert_log_absent "warp-cli"
-	pass "simulated Ubuntu WARP apt repository and dufs skip"
+	[[ -f "$SANDBOX/home/.config/systemd/user/dufs.service" ]] || fail "systemd dufs.service missing"
+	grep -qF "ExecStart=$SANDBOX/home/.local/share/mise/shims/dufs -b 0.0.0.0 -p 8010 --allow-archive --allow-search --compress none --hidden .*,*.parts \"$SANDBOX/home/Downloads/dufs\"" "$SANDBOX/home/.config/systemd/user/dufs.service" || fail "unexpected dufs.service ExecStart"
+	pass "simulated Ubuntu WARP apt repository and Mise dufs service"
 
 	prepare_sandbox linux
 	TEST_UNINSTALLED='|cloudflare-warp|'
@@ -526,15 +548,18 @@ test_setup_config_additive_and_backup() {
 	grep -qF "\`setup-config.sh\` combines them into" "$config/ai/AGENTS.md" || fail "generated AGENTS.md has stale wording"
 	grep -qF 'TEST-LOCAL-RULE' "$config/ai/AGENTS.md" || fail "local AGENTS rule was not appended"
 	[[ ! -e "$config/ghostty/config.ghostty" ]] || fail "ghostty config linked without --gui"
+	[[ ! -e "$config/mise/conf.d/10-dotfiles-dufs.toml" ]] || fail "dufs mise fragment linked without --dufs"
 	backups="$state/dotfiles/backups"
 	count="$(find "$backups" -type f -name AGENTS.md | wc -l | tr -d ' ')"
 	[[ "$count" == "1" ]] || fail "expected 1 backup of custom AGENTS.md, found $count"
 	find "$backups" -type f -name AGENTS.md -exec grep -qF 'CUSTOM-AGENTS-CONTENT' {} \; || fail "custom AGENTS.md content missing from backup"
 
-	HOME="$home" XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" bash "$repo_dir/setup-config.sh" --gui > "$root/gui.log"
+	HOME="$home" XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" bash "$repo_dir/setup-config.sh" --gui --dufs > "$root/gui.log"
 	[[ -L "$config/ghostty/config.ghostty" ]] || fail "ghostty config not linked by --gui"
 	[[ -L "$config/opencode/commands/web-debug.md" ]] || fail "web-debug command not linked by --gui"
 	[[ -f "$config/cd4a/config.json" ]] || fail "cd4a config seed missing after --gui"
+	[[ -L "$config/mise/conf.d/10-dotfiles-dufs.toml" ]] || fail "dufs mise fragment not linked by --dufs"
+	[[ "$config/mise/conf.d/10-dotfiles-dufs.toml" -ef "$repo_dir/.config/mise/conf.d/10-dotfiles-dufs.toml" ]] || fail "dufs mise fragment points to wrong file"
 
 	output="$(readlink "$config/ghostty/config.ghostty")"
 	HOME="$home" XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" bash "$repo_dir/setup-config.sh" > "$root/plain.log"
@@ -542,6 +567,7 @@ test_setup_config_additive_and_backup() {
 	[[ "$(readlink "$config/ghostty/config.ghostty")" == "$output" ]] || fail "ghostty link changed by no-flag rerun"
 	[[ -L "$config/opencode/commands/web-debug.md" ]] || fail "web-debug link removed by no-flag rerun"
 	[[ -f "$config/cd4a/config.json" ]] || fail "cd4a config removed by no-flag rerun"
+	[[ -L "$config/mise/conf.d/10-dotfiles-dufs.toml" ]] || fail "dufs mise fragment removed by no-flag rerun"
 	before="$(find "$backups" -type f -name AGENTS.md | wc -l | tr -d ' ')"
 	[[ "$before" == "1" ]] || fail "identical AGENTS.md was backed up again"
 	rm -rf "$root"
@@ -549,9 +575,11 @@ test_setup_config_additive_and_backup() {
 }
 
 test_mise_lib_json_parity() {
-	local target source fixture output
+	local target source extra_target extra_source fixture output
 	target='/target/00-dotfiles.toml'
 	source='/source/00-dotfiles.toml'
+	extra_target='/target/10-dotfiles-dufs.toml'
+	extra_source='/source/10-dotfiles-dufs.toml'
 	fixture="$(mktemp "${TMPDIR:-/tmp}/dotfiles-mise-fixture.XXXXXX")"
 	write_stub "$fixture.mise" <<'EOF'
 #!/usr/bin/env bash
@@ -561,13 +589,18 @@ EOF
 [
   {"path": "$source", "tools": ["zellij", "jq", "jq"]},
   {"path": "$target", "tools": ["zellij", "node"]},
+  {"path": "$extra_source", "tools": ["github:sigoden/dufs"]},
   {"path": "/other/config.toml", "tools": ["other"]}
 ]
 EOF
 	# shellcheck source=/dev/null
 	source "$repo_dir/bin/dotfiles-mise-lib.sh"
-	output="$(MISE_FIXTURE_CONFIG="$fixture.config" dotfiles_mise_declared_tools "$fixture.mise" "$fixture" "$target" "$source")"
-	[[ "$output" == "$(printf 'jq\nnode\nzellij')" ]] || fail "declared tools mismatch: $output"
+	# shellcheck disable=SC2034
+	DOTFILES_MISE_CONFIG_FILES=("$target" "$extra_target")
+	# shellcheck disable=SC2034
+	DOTFILES_TRACKED_CONFIG_FILES=("$source" "$extra_source")
+	output="$(MISE_FIXTURE_CONFIG="$fixture.config" dotfiles_mise_declared_tools "$fixture.mise" "$fixture")"
+	[[ "$output" == "$(printf 'github:sigoden/dufs\njq\nnode\nzellij')" ]] || fail "declared tools mismatch: $output"
 	cat > "$fixture.managed" <<EOF
 {
   "a": [{"installed": true, "active": true, "source": {"path": "$target"}}],
@@ -577,11 +610,12 @@ EOF
   "e": [{"installed": true, "active": true, "source": {"path": "/other"}}],
   "f": [{"installed": true, "active": true, "source": null}],
   "g": [{"installed": true, "active": true, "source": "bad"}],
-  "h": [{"installed": true, "active": true, "source": {"path": "$source"}}]
+  "h": [{"installed": true, "active": true, "source": {"path": "$source"}}],
+  "i": [{"installed": true, "active": true, "source": {"path": "$extra_source"}}]
 }
 EOF
-	output="$(dotfiles_mise_managed_keys "$target" "$source" < "$fixture.managed")"
-	[[ "$output" == "$(printf 'a\nb\nh')" ]] || fail "managed keys mismatch: $output"
+	output="$(dotfiles_mise_managed_keys < "$fixture.managed")"
+	[[ "$output" == "$(printf 'a\nb\nh\ni')" ]] || fail "managed keys mismatch: $output"
 	rm -f "$fixture" "$fixture.mise" "$fixture.config" "$fixture.managed"
 	pass "mise helper JSON parsing"
 }

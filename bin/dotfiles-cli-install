@@ -42,7 +42,7 @@ mise_bin="$DOTFILES_MISE_SELECTED_BIN"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cli-install.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
-managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch" "$DOTFILES_MISE_CONFIG_FILE" "$DOTFILES_TRACKED_CONFIG")"
+managed_keys="$(dotfiles_mise_declared_tools "$mise_bin" "$scratch")"
 if [[ -z "$managed_keys" ]]; then
 	printf 'Error: no tool declarations found in %s.\n' "$DOTFILES_TRACKED_CONFIG" >&2
 	exit 1
