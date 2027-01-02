@@ -6,6 +6,7 @@ Run setup from this checkout on macOS or Ubuntu 26.04 LTS:
 bash ./new.bash
 bash ./new.bash --gui
 bash ./new.bash --gui --dufs
+bash ./new.bash --warp
 ```
 
 The default setup works over SSH. The system package manager installs Zsh, Python and the build toolchain; Rust comes from rustup. Mise manages Starship, ripgrep, lsd, bat, Zellij, jq, fzf, Neovim, git-lfs, uv, Node.js, OpenCode, bottom and chrome-devtools-mcp. The default setup also links the editor, shell and terminal AI configuration.
@@ -15,9 +16,14 @@ The default setup works over SSH. The system package manager installs Zsh, Pytho
 | `bash new.bash` | None |
 | `bash new.bash --gui` | Ghostty, the Nerd Font, AI Chrome browser integration and, on macOS, mpv with default video associations |
 | `bash new.bash --dufs` | The dufs file server on macOS |
-| `bash new.bash --gui --dufs` | Both sets of additions |
+| `bash new.bash --warp` | The Cloudflare WARP client on macOS and Ubuntu, installed without registration or connection |
+| `bash new.bash --gui --dufs --warp` | All of the above |
 
-The flags are independent. Rerunning setup without a flag leaves its existing additions in place.
+The flags are independent and additive. Rerunning setup without a flag neither checks nor reinstalls that flag's additions, and never removes them.
+
+### Cloudflare WARP with --warp
+
+`--warp` installs the Cloudflare WARP client only: the `cloudflare-warp` Homebrew cask on macOS or the official Cloudflare apt repository and `cloudflare-warp` package on Ubuntu. It does not register, log in, connect, or change DNS. Register manually with the WARP app or `warp-cli registration new`, then connect with `warp-cli connect`. Omitting the flag leaves any existing WARP installation and service untouched.
 
 ### Network sharing with dufs on macOS
 
@@ -29,6 +35,7 @@ The flags are independent. Rerunning setup without a flag leaves its existing ad
 bash <(curl -fsSL https://yisonpylkita.github.io/new.bash)
 bash <(curl -fsSL https://yisonpylkita.github.io/new.bash) --gui
 bash <(curl -fsSL https://yisonpylkita.github.io/new.bash) --gui --dufs
+bash <(curl -fsSL https://yisonpylkita.github.io/new.bash) --warp
 ```
 
 Setup links tracked files individually and backs up any displaced files under `${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/backups/` with their original path structure. It is safe to rerun. A clean rerun is the final check after changing setup or tracked configuration.

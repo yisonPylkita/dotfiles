@@ -17,11 +17,14 @@
 # Usage:
 #   bash new.bash
 #   bash new.bash --gui
+#   bash new.bash --dufs
+#   bash new.bash --warp
 #   bash <(curl -fsSL https://yisonpylkita.github.io/new.bash)
 #   bash <(curl -fsSL https://yisonpylkita.github.io/new.bash) --gui
 
 GUI_SETUP=false
 DUFS_SETUP=false
+WARP_SETUP=false
 while (( $# > 0 )); do
 	case "$1" in
 		--gui)
@@ -32,10 +35,15 @@ while (( $# > 0 )); do
 			DUFS_SETUP=true
 			shift
 			;;
+		--warp)
+			WARP_SETUP=true
+			shift
+			;;
 		--help|-h)
-			printf 'Usage: bash ./new.bash [--gui] [--dufs]\n'
+			printf 'Usage: bash ./new.bash [--gui] [--dufs] [--warp]\n'
 			printf '  --gui          Add Ghostty, fonts, browser integration and macOS video playback.\n'
 			printf '  --dufs         On macOS, share ~/Downloads/dufs on all IPv4 interfaces without authentication.\n'
+			printf '  --warp         Install the Cloudflare WARP client without registering or connecting it.\n'
 			exit 0
 			;;
 		*)
@@ -276,6 +284,58 @@ ensure_mise_linux() {
 	printf 'Installed Mise at %s\n' "$MISE_BIN"
 }
 
+ensure_cloudflare_warp_apt_repo() {
+	local changed=false
+	local tmp
+	local codename
+	if ! command -v gpg >/dev/null 2>&1; then
+		ensure_apt_packages gnupg
+	fi
+	if [[ ! -f /etc/apt/keyrings/cloudflare-warp-archive-keyring.gpg ]]; then
+		tmp="$(mktemp)"
+		curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg -o "$tmp"
+		sudo mkdir -p /etc/apt/keyrings
+		sudo gpg --yes --dearmor --output /etc/apt/keyrings/cloudflare-warp-archive-keyring.gpg "$tmp"
+		rm -f "$tmp"
+		changed=true
+	fi
+	if [[ ! -f /etc/apt/sources.list.d/cloudflare-warp.list ]]; then
+		codename="$(
+			# shellcheck disable=SC1091
+			. /etc/os-release
+			printf '%s' "${VERSION_CODENAME:-}"
+		)"
+		if [[ -z "$codename" ]]; then
+			printf 'Error: could not determine the Ubuntu codename for the Cloudflare WARP repository.\n' >&2
+			return 1
+		fi
+		tmp="$(mktemp)"
+		printf 'deb [signed-by=/etc/apt/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ %s main\n' "$codename" > "$tmp"
+		sudo mkdir -p /etc/apt/sources.list.d
+		sudo install -m 0644 "$tmp" /etc/apt/sources.list.d/cloudflare-warp.list
+		rm -f "$tmp"
+		changed=true
+	fi
+	if [[ "$changed" == true ]]; then
+		sudo apt-get update
+		APT_INDEXES_REFRESHED=true
+	fi
+}
+
+install_cloudflare_warp() {
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		ensure_brew_cask cloudflare-warp
+		printf 'Cloudflare WARP is installed but not registered or connected. Use the WARP app or warp-cli to register and connect.\n'
+	else
+		ensure_cloudflare_warp_apt_repo
+		if ! apt_package_installed cloudflare-warp; then
+			refresh_apt_indexes_if_needed
+			sudo apt-get install -y cloudflare-warp
+		fi
+		printf 'Cloudflare WARP is installed but not registered or connected. Run warp-cli registration new, then warp-cli connect.\n'
+	fi
+}
+
 ensure_mise_macos() {
 	if find_existing_mise; then
 		printf 'Using Mise at %s\n' "$MISE_BIN"
@@ -347,6 +407,11 @@ fi
 
 if [[ "$DUFS_SETUP" == true && $SYSTEM_TYPE == "MacOS" ]]; then
 	ensure_brew_formulas dufs
+fi
+
+if [[ "$WARP_SETUP" == true ]]; then
+	echo "${BLUE}Installing Cloudflare WARP${RESTORE}"
+	install_cloudflare_warp
 fi
 
 if ! git config --global --get init.defaultBranch >/dev/null 2>&1; then
