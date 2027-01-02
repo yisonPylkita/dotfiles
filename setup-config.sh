@@ -138,6 +138,11 @@ if [[ -s "$ai_local_file" ]]; then
 	printf '\n' >> "$ai_temp_file"
 	cat "$ai_local_file" >> "$ai_temp_file"
 fi
+if [[ -e "$ai_generated_file" || -L "$ai_generated_file" ]]; then
+	if [[ -L "$ai_generated_file" || ! -f "$ai_generated_file" ]] || ! cmp -s "$ai_temp_file" "$ai_generated_file"; then
+		backup_target "$ai_generated_file"
+	fi
+fi
 chmod 0444 "$ai_temp_file"
 mv -f "$ai_temp_file" "$ai_generated_file"
 

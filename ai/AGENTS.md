@@ -2,7 +2,7 @@
 
 Shared by Claude Code and OpenCode. Generic rules live in
 `~/dotfiles/ai/AGENTS.md`; machine-specific rules live in
-`~/.config/ai/AGENTS.local.md`. `setup-config.sh --gui` combines them into
+`~/.config/ai/AGENTS.local.md`. `setup-config.sh` combines them into
 `~/.config/ai/AGENTS.md`, which `~/.claude/CLAUDE.md` and
 `~/.config/opencode/AGENTS.md` link to. Edit the sources, not the generated
 file.

@@ -89,8 +89,9 @@ for key, values in data.items():
             continue
         if "active" in item and item.get("active") is not True:
             continue
-        path = (item.get("source") or {}).get("path") or ""
-        if path in (target, source):
+        entry_source = item.get("source")
+        path = entry_source.get("path") if isinstance(entry_source, dict) else None
+        if isinstance(path, str) and path in (target, source):
             print(key)
             break
 ' "$target" "$source"

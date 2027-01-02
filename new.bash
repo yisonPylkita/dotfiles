@@ -61,6 +61,7 @@ fi
 
 set +x
 set -e
+set -o pipefail
 
 export CARGO_HOME="$HOME/.cargo"
 export RUSTUP_HOME="$HOME/.rustup"
@@ -70,6 +71,8 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 cd "$HOME"
 
 export DEBIAN_FRONTEND=noninteractive
+APT_KEYRINGS_DIR="${APT_KEYRINGS_DIR:-/etc/apt/keyrings}"
+APT_SOURCES_DIR="${APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
 
 RESTORE=$(echo -en '\033[0m')
 BLUE=$(echo -en '\033[01;34m')
@@ -204,14 +207,23 @@ ensure_brew_cask() {
 }
 
 apt_package_installed() {
-	dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | grep -q '^.i'
+	local status
+	status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null || true)"
+	[[ "$status" == ?i* ]]
+}
+
+apt_package_available() {
+	apt-cache show "$1" >/dev/null 2>&1
 }
 
 APT_INDEXES_REFRESHED=false
 
 refresh_apt_indexes_if_needed() {
 	if [[ "$APT_INDEXES_REFRESHED" == false ]]; then
-		sudo apt-get update
+		if ! sudo apt-get update; then
+			printf 'Error: apt-get update failed.\n' >&2
+			return 1
+		fi
 		APT_INDEXES_REFRESHED=true
 	fi
 }
@@ -225,8 +237,13 @@ ensure_apt_packages() {
 		fi
 	done
 	if (( ${#missing[@]} > 0 )); then
-		refresh_apt_indexes_if_needed
-		sudo apt-get install -y "${missing[@]}"
+		if ! refresh_apt_indexes_if_needed; then
+			return 1
+		fi
+		if ! sudo apt-get install -y "${missing[@]}"; then
+			printf 'Error: apt-get install failed for: %s\n' "${missing[*]}" >&2
+			return 1
+		fi
 	fi
 }
 
@@ -245,24 +262,50 @@ find_existing_mise() {
 ensure_mise_apt_repo() {
 	local changed=false
 	local tmp
-	if [[ ! -f /etc/apt/keyrings/mise-archive-keyring.asc ]]; then
+	local keyring_path="$APT_KEYRINGS_DIR/mise-archive-keyring.asc"
+	local list_path="$APT_SOURCES_DIR/mise.list"
+	if [[ ! -s "$keyring_path" ]]; then
 		tmp="$(mktemp)"
-		curl -fsSL https://mise.jdx.dev/gpg-key.pub -o "$tmp"
-		sudo mkdir -p /etc/apt/keyrings
-		sudo install -m 0644 "$tmp" /etc/apt/keyrings/mise-archive-keyring.asc
+		if ! curl -fsSL https://mise.jdx.dev/gpg-key.pub -o "$tmp"; then
+			rm -f "$tmp"
+			printf 'Error: failed to download the Mise apt key.\n' >&2
+			return 1
+		fi
+		if [[ ! -s "$tmp" ]]; then
+			rm -f "$tmp"
+			printf 'Error: downloaded Mise apt key is empty.\n' >&2
+			return 1
+		fi
+		if ! sudo mkdir -p "$APT_KEYRINGS_DIR" ||
+			! sudo install -m 0644 "$tmp" "${keyring_path}.new" ||
+			! sudo mv -f "${keyring_path}.new" "$keyring_path"; then
+			rm -f "$tmp"
+			sudo rm -f "${keyring_path}.new" 2>/dev/null || true
+			printf 'Error: failed to install the Mise apt key.\n' >&2
+			return 1
+		fi
 		rm -f "$tmp"
 		changed=true
 	fi
-	if [[ ! -f /etc/apt/sources.list.d/mise.list ]]; then
+	if [[ ! -s "$list_path" ]]; then
 		tmp="$(mktemp)"
-		printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.asc] https://mise.jdx.dev/deb stable main' > "$tmp"
-		sudo mkdir -p /etc/apt/sources.list.d
-		sudo install -m 0644 "$tmp" /etc/apt/sources.list.d/mise.list
+		printf 'deb [signed-by=%s] https://mise.jdx.dev/deb stable main\n' "$keyring_path" > "$tmp"
+		if ! sudo mkdir -p "$APT_SOURCES_DIR" ||
+			! sudo install -m 0644 "$tmp" "${list_path}.new" ||
+			! sudo mv -f "${list_path}.new" "$list_path"; then
+			rm -f "$tmp"
+			sudo rm -f "${list_path}.new" 2>/dev/null || true
+			printf 'Error: failed to install the Mise apt source.\n' >&2
+			return 1
+		fi
 		rm -f "$tmp"
 		changed=true
 	fi
 	if [[ "$changed" == true ]]; then
-		sudo apt-get update
+		if ! sudo apt-get update; then
+			printf 'Error: apt-get update failed for the Mise repository.\n' >&2
+			return 1
+		fi
 		APT_INDEXES_REFRESHED=true
 	fi
 }
@@ -284,40 +327,96 @@ ensure_mise_linux() {
 	printf 'Installed Mise at %s\n' "$MISE_BIN"
 }
 
+cloudflare_warp_keyring_valid() {
+	local keyring="$1"
+	[[ -s "$keyring" ]] || return 1
+	gpg --list-packets "$keyring" >/dev/null 2>&1
+}
+
 ensure_cloudflare_warp_apt_repo() {
 	local changed=false
-	local tmp
+	local tmp_dir
 	local codename
+	local keyring_path="$APT_KEYRINGS_DIR/cloudflare-warp-archive-keyring.gpg"
+	local list_path="$APT_SOURCES_DIR/cloudflare-warp.list"
+	local key_valid=false
+	local list_valid=false
 	if ! command -v gpg >/dev/null 2>&1; then
 		ensure_apt_packages gnupg
 	fi
-	if [[ ! -f /etc/apt/keyrings/cloudflare-warp-archive-keyring.gpg ]]; then
-		tmp="$(mktemp)"
-		curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg -o "$tmp"
-		sudo mkdir -p /etc/apt/keyrings
-		sudo gpg --yes --dearmor --output /etc/apt/keyrings/cloudflare-warp-archive-keyring.gpg "$tmp"
-		rm -f "$tmp"
-		changed=true
+	if cloudflare_warp_keyring_valid "$keyring_path"; then
+		key_valid=true
 	fi
-	if [[ ! -f /etc/apt/sources.list.d/cloudflare-warp.list ]]; then
-		codename="$(
-			# shellcheck disable=SC1091
-			. /etc/os-release
-			printf '%s' "${VERSION_CODENAME:-}"
-		)"
-		if [[ -z "$codename" ]]; then
-			printf 'Error: could not determine the Ubuntu codename for the Cloudflare WARP repository.\n' >&2
-			return 1
+	if [[ -s "$list_path" ]]; then
+		list_valid=true
+	fi
+	if [[ "$key_valid" == false || "$list_valid" == false ]]; then
+		tmp_dir="$(mktemp -d)"
+		if [[ "$key_valid" == false ]]; then
+			if ! curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg -o "$tmp_dir/pubkey.asc"; then
+				rm -rf "$tmp_dir"
+				printf 'Error: failed to download the Cloudflare WARP apt key.\n' >&2
+				return 1
+			fi
+			if [[ ! -s "$tmp_dir/pubkey.asc" ]]; then
+				rm -rf "$tmp_dir"
+				printf 'Error: downloaded Cloudflare WARP apt key is empty.\n' >&2
+				return 1
+			fi
+			if ! gpg --yes --dearmor --output "$tmp_dir/keyring.gpg" "$tmp_dir/pubkey.asc"; then
+				rm -rf "$tmp_dir"
+				printf 'Error: failed to dearmor the Cloudflare WARP apt key.\n' >&2
+				return 1
+			fi
+			if ! cloudflare_warp_keyring_valid "$tmp_dir/keyring.gpg"; then
+				rm -rf "$tmp_dir"
+				printf 'Error: Cloudflare WARP apt key is invalid.\n' >&2
+				return 1
+			fi
+			if ! sudo mkdir -p "$APT_KEYRINGS_DIR" ||
+				! sudo install -m 0644 "$tmp_dir/keyring.gpg" "${keyring_path}.new" ||
+				! sudo mv -f "${keyring_path}.new" "$keyring_path"; then
+				rm -rf "$tmp_dir"
+				sudo rm -f "${keyring_path}.new" 2>/dev/null || true
+				printf 'Error: failed to install the Cloudflare WARP apt keyring.\n' >&2
+				return 1
+			fi
+			changed=true
 		fi
-		tmp="$(mktemp)"
-		printf 'deb [signed-by=/etc/apt/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ %s main\n' "$codename" > "$tmp"
-		sudo mkdir -p /etc/apt/sources.list.d
-		sudo install -m 0644 "$tmp" /etc/apt/sources.list.d/cloudflare-warp.list
-		rm -f "$tmp"
-		changed=true
+		if [[ "$list_valid" == false ]]; then
+			if command -v lsb_release >/dev/null 2>&1; then
+				codename="$(lsb_release -sc 2>/dev/null || true)"
+			fi
+			if [[ -z "$codename" && -r /etc/os-release ]]; then
+				codename="$(
+					# shellcheck source=/dev/null
+					. /etc/os-release
+					printf '%s' "${VERSION_CODENAME:-}"
+				)"
+			fi
+			if [[ -z "$codename" ]]; then
+				rm -rf "$tmp_dir"
+				printf 'Error: could not determine the Ubuntu codename for the Cloudflare WARP repository.\n' >&2
+				return 1
+			fi
+			printf 'deb [signed-by=%s] https://pkg.cloudflareclient.com/ %s main\n' "$keyring_path" "$codename" > "$tmp_dir/cloudflare-warp.list"
+			if ! sudo mkdir -p "$APT_SOURCES_DIR" ||
+				! sudo install -m 0644 "$tmp_dir/cloudflare-warp.list" "${list_path}.new" ||
+				! sudo mv -f "${list_path}.new" "$list_path"; then
+				rm -rf "$tmp_dir"
+				sudo rm -f "${list_path}.new" 2>/dev/null || true
+				printf 'Error: failed to install the Cloudflare WARP apt source.\n' >&2
+				return 1
+			fi
+			changed=true
+		fi
+		rm -rf "$tmp_dir"
 	fi
 	if [[ "$changed" == true ]]; then
-		sudo apt-get update
+		if ! sudo apt-get update; then
+			printf 'Error: apt-get update failed for the Cloudflare WARP repository.\n' >&2
+			return 1
+		fi
 		APT_INDEXES_REFRESHED=true
 	fi
 }
@@ -325,14 +424,19 @@ ensure_cloudflare_warp_apt_repo() {
 install_cloudflare_warp() {
 	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
 		ensure_brew_cask cloudflare-warp
-		printf 'Cloudflare WARP is installed but not registered or connected. Use the WARP app or warp-cli to register and connect.\n'
+		printf 'Cloudflare WARP is installed but not registered or connected. Use the WARP app or run warp-cli --accept-tos registration new, then warp-cli --accept-tos connect.\n'
 	else
 		ensure_cloudflare_warp_apt_repo
 		if ! apt_package_installed cloudflare-warp; then
-			refresh_apt_indexes_if_needed
-			sudo apt-get install -y cloudflare-warp
+			if ! refresh_apt_indexes_if_needed; then
+				return 1
+			fi
+			if ! sudo apt-get install -y cloudflare-warp; then
+				printf 'Error: failed to install the cloudflare-warp package.\n' >&2
+				return 1
+			fi
 		fi
-		printf 'Cloudflare WARP is installed but not registered or connected. Run warp-cli registration new, then warp-cli connect.\n'
+		printf 'Cloudflare WARP is installed but not registered or connected. Run warp-cli --accept-tos registration new, then warp-cli --accept-tos connect.\n'
 	fi
 }
 
@@ -369,11 +473,15 @@ ensure_mise() {
 	export DOTFILES_MISE_BIN="$MISE_BIN"
 }
 
-if [[ $SYSTEM_TYPE == "MacOS" && "$DUFS_SETUP" == true ]]; then
-	DUFS_PORT="${DUFS_PORT:-8010}"
-	if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
-		printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
-		exit 64
+if [[ "$DUFS_SETUP" == true ]]; then
+	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
+		DUFS_PORT="${DUFS_PORT:-8010}"
+		if [[ ! "$DUFS_PORT" =~ ^[0-9]+$ ]] || (( 10#$DUFS_PORT < 1 || 10#$DUFS_PORT > 65535 )); then
+			printf 'Error: DUFS_PORT must be a numeric port: %s\n' "$DUFS_PORT" >&2
+			exit 64
+		fi
+	else
+		echo "${BLUE}dufs setup is supported only on macOS; skipping.${RESTORE}"
 	fi
 fi
 
@@ -396,7 +504,12 @@ if [[ "$GUI_SETUP" == true ]]; then
 	sync_ai_chrome || exit 1
 	if [[ $SYSTEM_TYPE == U* ]]; then
 		ensure_apt_packages fontconfig
-		if ! ensure_apt_packages ghostty; then
+		if ! refresh_apt_indexes_if_needed; then
+			exit 1
+		fi
+		if apt_package_available ghostty; then
+			ensure_apt_packages ghostty
+		else
 			echo "${BLUE}Ghostty is unavailable in apt; skipping.${RESTORE}"
 		fi
 	else
@@ -427,10 +540,12 @@ if [[ -r "$HOME/.cargo/env" ]]; then
 	source "$HOME/.cargo/env"
 fi
 
-if ! "$HOME/.cargo/bin/rustup" toolchain list 2>/dev/null | grep -q ' (default)$'; then
+rustup_toolchains="$("$HOME/.cargo/bin/rustup" toolchain list 2>/dev/null || true)"
+if [[ "$rustup_toolchains" != *" (default)"* ]]; then
 	"$HOME/.cargo/bin/rustup" toolchain install stable
 	"$HOME/.cargo/bin/rustup" default stable
 fi
+unset rustup_toolchains
 # Stable is the default; other installed toolchains are kept and reported.
 "$HOME/.cargo/bin/rustup" default stable
 
@@ -441,7 +556,8 @@ SSH_WAS_AVAILABLE=true
 if [[ -z "$DOTFILES_DIR" && ! -d "$HOME/dotfiles" ]]; then
 	# Try SSH first; fall back to HTTPS if no key is registered with GitHub
 	SSH_BOOTSTRAP_NEEDED=true
-	if ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 | grep -q "successfully authenticated"; then
+	ssh_probe_output="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 || true)"
+	if [[ "$ssh_probe_output" == *"successfully authenticated"* ]]; then
 		echo "${BLUE}  SSH key detected — cloning via SSH${RESTORE}"
 		git clone git@github.com:yisonPylkita/dotfiles.git "$HOME/dotfiles"
 		DOTFILES_DIR="$HOME/dotfiles"
@@ -452,6 +568,7 @@ if [[ -z "$DOTFILES_DIR" && ! -d "$HOME/dotfiles" ]]; then
 		DOTFILES_DIR="$HOME/dotfiles"
 		SSH_WAS_AVAILABLE=false
 	fi
+	unset ssh_probe_output
 else
 	if [[ -z "$DOTFILES_DIR" ]]; then
 		DOTFILES_DIR="$HOME/dotfiles"
@@ -513,13 +630,13 @@ fi
 
 install_nerd_font() {
 	if [[ $SYSTEM_TYPE == "MacOS" ]]; then
-		if ! find "$HOME/Library/Fonts" /Library/Fonts -type f -iname 'CaskaydiaCoveNerdFont*.ttf' -print -quit 2>/dev/null | grep -q .; then
+		if [[ -z "$(find "$HOME/Library/Fonts" /Library/Fonts -type f -iname 'CaskaydiaCoveNerdFont*.ttf' -print -quit 2>/dev/null)" ]]; then
 			ensure_brew_cask font-caskaydia-cove-nerd-font
 		fi
 	elif [[ $SYSTEM_TYPE == U* ]]; then
 		local FONT_DIR="$HOME/.local/share/fonts"
 		mkdir -p "$FONT_DIR"
-		if ! find "$FONT_DIR" -type f -iname 'CaskaydiaCoveNerdFont*.ttf' -print -quit | grep -q .; then
+		if [[ -z "$(find "$FONT_DIR" -type f -iname 'CaskaydiaCoveNerdFont*.ttf' -print -quit)" ]]; then
 			echo "${BLUE}  Downloading CascadiaCode Nerd Font from GitHub...${RESTORE}"
 			local TMP_ZIP
 			TMP_ZIP="$(mktemp)"
@@ -542,7 +659,7 @@ install_dufs_service() {
 	local label="local.dotfiles.dufs"
 	local domain
 	local plist="$HOME/Library/LaunchAgents/$label.plist"
-	local dufs_bin serve_dir tmp_plist attempt
+	local dufs_bin serve_dir tmp_plist attempt launchctl_status
 	domain="gui/$(id -u)"
 	dufs_bin="$("$BREW_BIN" --prefix)/bin/dufs"
 	serve_dir="$HOME/Downloads/dufs"
@@ -606,7 +723,8 @@ EOF
 		fi
 	fi
 	for ((attempt = 0; attempt < 10; attempt++)); do
-		if launchctl print "$domain/$label" 2>/dev/null | grep -q 'state = running' && curl -fsS -m 2 -o /dev/null "http://127.0.0.1:${DUFS_PORT}/"; then
+		launchctl_status="$(launchctl print "$domain/$label" 2>/dev/null || true)"
+		if [[ "$launchctl_status" == *"state = running"* ]] && curl -fsS -m 2 -o /dev/null "http://127.0.0.1:${DUFS_PORT}/"; then
 			return 0
 		fi
 		sleep 0.5

@@ -25,11 +25,14 @@ jobs:
             bin/dotfiles-mise-lib.sh
             bin/dotfiles-rustup-update
             bin/rustup-report
+            tests/run-tests.sh
           )
           shellcheck -x "${bash_files[@]}"
           for file in "${bash_files[@]}"; do
             bash -n "$file"
           done
+      - name: Shell tests
+        run: bash tests/run-tests.sh
       - name: Zsh syntax
         run: |
           for file in .zshrc .zshenv .zprofile; do

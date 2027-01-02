@@ -23,11 +23,11 @@ The flags are independent and additive. Rerunning setup without a flag neither c
 
 ### Cloudflare WARP with --warp
 
-`--warp` installs the Cloudflare WARP client only: the `cloudflare-warp` Homebrew cask on macOS or the official Cloudflare apt repository and `cloudflare-warp` package on Ubuntu. It does not register, log in, connect, or change DNS. Register manually with the WARP app or `warp-cli registration new`, then connect with `warp-cli connect`. Omitting the flag leaves any existing WARP installation and service untouched.
+`--warp` installs the Cloudflare WARP client only: the `cloudflare-warp` Homebrew cask on macOS or the official Cloudflare apt repository and `cloudflare-warp` package on Ubuntu. It does not register, log in, connect, or change DNS. Register manually with the WARP app or `warp-cli --accept-tos registration new`, then connect with `warp-cli --accept-tos connect`. Omitting the flag leaves any existing WARP installation and service untouched.
 
 ### Network sharing with dufs on macOS
 
-`--dufs` installs dufs and starts the `local.dotfiles.dufs` LaunchAgent immediately and at login. It serves `~/Downloads/dufs` on all IPv4 interfaces without authentication. Anyone who can reach the port can search and download files, including ZIP archives without compression. The port defaults to `8010`. Set `DUFS_PORT` when running setup to override it. Omitting the flag leaves any existing installation and service untouched.
+`--dufs` installs dufs and starts the `local.dotfiles.dufs` LaunchAgent immediately and at login. It serves `~/Downloads/dufs` on all IPv4 interfaces without authentication. Anyone who can reach the port can search and download files, including ZIP archives without compression. The port defaults to `8010`. Set `DUFS_PORT` when running setup to override it. Omitting the flag leaves any existing installation and service untouched. `--dufs` is macOS-only; on Ubuntu it prints a skip message and changes nothing.
 
 ### Remote bootstrap commands
 
@@ -81,6 +81,6 @@ Agent Chrome tooling lives in its own repository at `~/ai-chrome`. `new.bash --g
 
 ## Validation
 
-GitHub Actions runs lightweight ShellCheck, shell syntax, and JavaScript syntax checks. Secret scanning stays enabled. There is no committed test suite.
+GitHub Actions runs lightweight ShellCheck, shell syntax, Zsh syntax, JavaScript syntax, and the behavioral shell tests in `tests/run-tests.sh`. Secret scanning stays enabled.
 
 The OpenCode `deepseek-pricing` plugin adds a DeepSeek pricing badge to prompt footers. Its holiday schedule lives in `opencode/plugins/deepseek-pricing/schedule.mjs`.
